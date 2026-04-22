@@ -211,7 +211,7 @@ def _parse_perplexity_news_items(raw_text: str) -> list[dict[str, str]]:
 
 @app.get("/api/news")
 async def api_news() -> JSONResponse:
-    """Perplexity 기반 싱가포르 제약 시장 뉴스 (30분 캐시)."""
+    """Perplexity 기반 폴란드 제약 시장 뉴스 (30분 캐시)."""
     import time as _time
     import os
     import httpx
@@ -230,16 +230,16 @@ async def api_news() -> JSONResponse:
                 {
                     "role": "system",
                     "content": (
-                        "You are a Singapore pharmaceutical market analyst. "
+                        "You are a Poland pharmaceutical market analyst. "
                         "Return ONLY a JSON array with up to 6 recent news items. "
                         "All 'title' values MUST be written in Korean (한국어). "
-                        "Translate any English titles into natural Korean."
+                        "Translate any English or Polish titles into natural Korean."
                     ),
                 },
                 {
                     "role": "user",
                     "content": (
-                        "Find the latest Singapore pharmaceutical market and regulatory news. "
+                        "Find the latest Poland pharmaceutical market, regulatory, and drug import news. "
                         "Return a strict JSON array. Each item must have keys: "
                         "title (Korean translation required), source, date, link. "
                         "Translate all titles to Korean. Do not use English titles."
@@ -283,8 +283,8 @@ async def api_news() -> JSONResponse:
 
 @app.get("/api/macro")
 async def api_macro() -> JSONResponse:
-    from utils.sg_macro import get_sg_macro
-    return JSONResponse(get_sg_macro())
+    from utils.pl_macro import get_pl_macro
+    return JSONResponse(get_pl_macro())
 
 
 # ── 환율 (yfinance SGD/KRW) ───────────────────────────────────────────────────
@@ -295,7 +295,7 @@ _EXCHANGE_TTL_SEC = 0.0
 
 @app.get("/api/exchange")
 async def api_exchange() -> JSONResponse:
-    """SGD/KRW 실시간 환율 (yfinance). 짧은 캐시로 준실시간 제공."""
+    """PLN/KRW 실시간 환율 (yfinance). 짧은 캐시로 준실시간 제공."""
     import time as _time
 
     if _exchange_cache["data"] and _time.time() - _exchange_cache["ts"] < _EXCHANGE_TTL_SEC:
@@ -303,17 +303,15 @@ async def api_exchange() -> JSONResponse:
 
     def _fetch() -> dict[str, Any]:
         import yfinance as yf  # type: ignore[import]
-        sgd_krw = float(yf.Ticker("SGDKRW=X").fast_info.last_price)
+        pln_krw = float(yf.Ticker("PLNKRW=X").fast_info.last_price)
         usd_krw = float(yf.Ticker("USDKRW=X").fast_info.last_price)
-        sgd_usd = float(yf.Ticker("SGDUSD=X").fast_info.last_price)
-        sgd_jpy = float(yf.Ticker("SGDJPY=X").fast_info.last_price)
-        sgd_cny = float(yf.Ticker("SGDCNY=X").fast_info.last_price)
+        pln_usd = float(yf.Ticker("PLNUSD=X").fast_info.last_price)
+        eur_pln = float(yf.Ticker("EURPLN=X").fast_info.last_price)
         return {
-            "sgd_krw": round(sgd_krw, 2),
+            "pln_krw": round(pln_krw, 2),
             "usd_krw": round(usd_krw, 2),
-            "sgd_usd": round(sgd_usd, 4),
-            "sgd_jpy": round(sgd_jpy, 4),
-            "sgd_cny": round(sgd_cny, 4),
+            "pln_usd": round(pln_usd, 4),
+            "eur_pln": round(eur_pln, 4),
             "source": "Yahoo Finance",
             "fetched_at": _time.time(),
             "ok": True,
@@ -327,11 +325,10 @@ async def api_exchange() -> JSONResponse:
         return JSONResponse(data)
     except Exception as exc:
         fallback: dict[str, Any] = {
-            "sgd_krw": 1085.0,
+            "pln_krw": 340.0,
             "usd_krw": 1393.0,
-            "sgd_usd": 0.7795,
-            "sgd_jpy": 113.2,
-            "sgd_cny": 5.63,
+            "pln_usd": 0.244,
+            "eur_pln": 4.25,
             "source": "폴백 (Yahoo Finance 연결 실패)",
             "fetched_at": _time.time(),
             "ok": False,
@@ -1691,7 +1688,7 @@ async def _run_p3_v2(run_id: str, product_key: str, companies: list) -> None:
 # ── 최종 보고서 병합 ──────────────────────────────────────────────────────────
 
 async def _run_final_v2(run_id: str, product_key: str, country_name: str, generated_at: str) -> None:
-    """표지 생성 + P2 + P3 + P1 병합 → 최종 보고서."""
+    """표지 생성 + P2 + P1 + P3 병합 → 최종 보고서."""
     stage = "final"
     _set_stage(run_id, stage, status="running", step="cover")
     await _emit({"phase": "final", "run_id": run_id, "message": "표지 생성 중…", "level": "info"})

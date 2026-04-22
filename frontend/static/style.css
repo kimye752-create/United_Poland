@@ -1987,6 +1987,20 @@ select:focus { box-shadow: 0 0 0 3px rgba(23,63,120,.15); }
   padding: 18px;
   box-shadow: 0 2px 8px rgba(27,58,107,.06);
 }
+/* market-section: 탭 내부 카드 (market-panel 대체) */
+.market-section {
+  background: #fff;
+  border-radius: 12px;
+  border: 1px solid #dde4ef;
+  padding: 18px;
+  box-shadow: 0 2px 8px rgba(27,58,107,.06);
+}
+.market-section-header {
+  display: flex; align-items: center; gap: 10px;
+  margin-bottom: 14px;
+}
+.market-section-body { /* no extra padding */ }
+
 .market-panel-header {
   display: flex; align-items: center; gap: 10px;
   margin-bottom: 14px;

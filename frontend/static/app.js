@@ -144,36 +144,31 @@ async function loadExchange() {
       if (typeof _renderP2Manual === 'function') _renderP2Manual();
     }
 
-    // 메인 숫자 (KRW/SGD)
+    // 메인 숫자 (KRW/PLN)
     const rateEl = document.getElementById('exchange-main-rate');
     if (rateEl) {
-      const fmt = data.sgd_krw.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const fmt = (data.pln_krw || 340).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       rateEl.innerHTML = `${fmt}<span style="font-size:14px;margin-left:4px;color:var(--muted);font-weight:700;">원</span>`;
     }
 
-    // 서브 그리드 (USD/KRW + SGD 연관 환율)
+    // 서브 그리드 (USD/KRW + PLN 연관 환율)
     const subEl = document.getElementById('exchange-sub');
     if (subEl) {
-      const fmtUsd = data.usd_krw.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      const fmtSgdUsd = Number(data.sgd_usd).toFixed(4);
-      const fmtSgdJpy = Number(data.sgd_jpy).toFixed(4);
-      const fmtSgdCny = Number(data.sgd_cny).toFixed(4);
+      const fmtUsd    = (data.usd_krw || 1393).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const fmtPlnUsd = Number(data.pln_usd || 0.244).toFixed(4);
+      const fmtEurPln = Number(data.eur_pln || 4.25).toFixed(4);
       subEl.innerHTML = `
         <div class="irow" style="margin:0">
           <div style="font-size:10.5px;color:var(--muted);margin-bottom:3px;">USD / KRW</div>
           <div style="font-size:15px;font-weight:900;color:var(--navy);">${fmtUsd}원</div>
         </div>
         <div class="irow" style="margin:0">
-          <div style="font-size:10.5px;color:var(--muted);margin-bottom:3px;">SGD / USD</div>
-          <div style="font-size:15px;font-weight:900;color:var(--navy);">${fmtSgdUsd}</div>
+          <div style="font-size:10.5px;color:var(--muted);margin-bottom:3px;">PLN / USD</div>
+          <div style="font-size:15px;font-weight:900;color:var(--navy);">${fmtPlnUsd}</div>
         </div>
         <div class="irow" style="margin:0">
-          <div style="font-size:10.5px;color:var(--muted);margin-bottom:3px;">SGD / JPY</div>
-          <div style="font-size:15px;font-weight:900;color:var(--navy);">${fmtSgdJpy}</div>
-        </div>
-        <div class="irow" style="margin:0">
-          <div style="font-size:10.5px;color:var(--muted);margin-bottom:3px;">SGD / CNY</div>
-          <div style="font-size:15px;font-weight:900;color:var(--navy);">${fmtSgdCny}</div>
+          <div style="font-size:10.5px;color:var(--muted);margin-bottom:3px;">EUR / PLN</div>
+          <div style="font-size:15px;font-weight:900;color:var(--navy);">${fmtEurPln}</div>
         </div>
       `;
     }
@@ -2183,16 +2178,8 @@ async function loadAhpPartners() {
 loadKeyStatus();        // API 키 배지
 loadExchange();         // 환율 즉시 로드
 setInterval(() => { loadExchange(); }, 10000);
-loadMacro();            // 우루과이 거시 지표 로드
-renderReportTab();      // 보고서 탭 초기 렌더
-initP2Strategy();       // 수출 가격 전략 초기화
-
-(function () {
-  const p1Select = document.getElementById('product-select');
-  if (p1Select) p1Select.addEventListener('change', _syncP3ProductLabel);
-  _syncP3ProductLabel();
-})();
-loadNews();             // 우루과이 시장 뉴스 즉시 로드
+loadMacro();            // 폴란드 거시 지표 로드
+loadNews();             // 폴란드 시장 뉴스 즉시 로드
 
 /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
    §MKT. 시장조사 분석 탭 (v2 API — run_id 기반)

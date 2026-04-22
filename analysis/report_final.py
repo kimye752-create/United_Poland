@@ -1,4 +1,4 @@
-"""최종 보고서 병합기 — 표지 + P2 + P3 + P1 순서.
+"""최종 보고서 병합기 — 표지 + P2 + P1 + P3 순서.
 
 pypdf로 PDF 파일들을 병합. 각 개별 보고서가 이미 생성된 상태에서 호출.
 """
@@ -13,17 +13,17 @@ from pypdf import PdfWriter, PdfReader
 def merge_final_report(
     cover_pdf: str | Path,
     p2_pdf: str | Path,
-    p3_pdf: str | Path,
     p1_pdf: str | Path,
+    p3_pdf: str | Path,
     output_path: str | Path,
 ) -> Path:
-    """표지 + P2(가격전략) + P3(바이어) + P1(시장조사) 순서로 병합.
+    """표지 + P2(가격전략) + P1(시장조사) + P3(바이어) 순서로 병합.
 
     Args:
         cover_pdf:   표지 PDF 경로
         p2_pdf:      수출가격전략 PDF
-        p3_pdf:      바이어리스트 PDF
         p1_pdf:      시장조사 PDF
+        p3_pdf:      바이어리스트 PDF
         output_path: 출력 경로
 
     Returns:
@@ -34,7 +34,7 @@ def merge_final_report(
 
     writer = PdfWriter()
 
-    for pdf_path in (cover_pdf, p2_pdf, p3_pdf, p1_pdf):
+    for pdf_path in (cover_pdf, p2_pdf, p1_pdf, p3_pdf):
         p = Path(pdf_path)
         if not p.is_file():
             raise FileNotFoundError(f"PDF not found: {p}")
@@ -70,4 +70,4 @@ def build_final_report(
     p1    = d / f"p1_{product_key}_{run_id}.pdf"
     out   = Path(output_path) if output_path else d / f"final_{product_key}_{run_id}.pdf"
 
-    return merge_final_report(cover, p2, p3, p1, out)
+    return merge_final_report(cover, p2, p1, p3, out)
