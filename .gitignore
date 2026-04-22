@@ -4,13 +4,31 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+
+# Secrets — never commit
 .env
-.env.local
+.env.*
+*.env
+!.env.example
+secrets.json
+credentials.json
+*.pem
+*.key
 
 # Reports & data
 reports/*.json
 reports/*.pdf
 datas/
+
+# Internal team materials (사외 공유 금지)
+temp_docx/
+temp_unpack/
+*.hwp
+*.hwpx
+카카오톡 받은 파일/
+
+# Claude Code local settings (per-user permissions cache)
+.claude/settings.local.json
 
 # Node
 node_modules/
