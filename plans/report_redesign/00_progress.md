@@ -19,11 +19,12 @@
 - [x] SG_03 바이어 리스트 분석 → [03_spec_p3_buyers.md](03_spec_p3_buyers.md)
 - [x] SG 최종 보고서 분석 → [05_spec_final_merge.md](05_spec_final_merge.md)
 
-### Phase B — 현재 상태 갭 분석 (다음)
-- [ ] 현재 `report_generator.py` 보고서 구조 파악
-- [ ] 현재 DB 스키마 파악 (products, reports_history, 가격 테이블 등)
-- [ ] 현재 Perplexity·크롤러 출력 필드 파악
-- [ ] 각 spec 파일과 대조하여 [10_gap_analysis.md](10_gap_analysis.md) 작성
+### Phase B — 현재 상태 갭 분석 ✅ 완료
+- [x] 현재 `report_generator.py` 보고서 구조 파악 (ReportLab PDF, 1113줄)
+- [x] 현재 DB 스키마 파악 (sg_ 테이블만, run_id/fx_snapshot 부재)
+- [x] 현재 Perplexity·크롤러 출력 필드 파악
+- [x] 각 spec 파일과 대조하여 [10_gap_analysis.md](10_gap_analysis.md) 작성
+- 핵심 결론: DOCX 생성 전무, Poland 특화 코드 0, run_id 개념 없음. 오늘 배포용 MUST 5개 항목으로 스코프 축소 필요
 
 ### Phase C — 구현 계획
 - [ ] run_id 도입 설계 (팀원 Australia_1st_logic v1 반영)
@@ -46,9 +47,9 @@
 - [ ] Render 재배포
 
 ## 현재 체크포인트
-- **완료**: Phase A (docx 5종 분석 및 spec 문서 작성)
-- **다음 액션**: Phase B — 현재 `report_generator.py`, DB 스키마, 크롤러 출력 조사 후 `10_gap_analysis.md` 작성
-- **블로커**: 없음
+- **완료**: Phase A (spec 문서 6개), Phase B (갭 분석)
+- **다음 액션**: **사용자 확인 대기** — [10_gap_analysis.md](10_gap_analysis.md)의 "12. 오늘 배포 가능 범위" 섹션 MUST/SHOULD/CAN WAIT 스코프에 대한 사용자 승인 필요
+- **블로커**: 스코프 확정 전까지는 구현 시작 불가 (오늘 배포 분량이 매우 크기 때문)
 - **재시작 가이드**: 새 세션에서는 `plans/report_redesign/` 디렉터리의 모든 파일과 이 00_progress.md의 체크리스트를 먼저 읽고, "다음 액션"에서 이어서 진행
 
 ## 중요 결정 사항 기록
