@@ -1763,7 +1763,7 @@ async def v2_p1_start(body: P1StartBody) -> JSONResponse:
         raise HTTPException(409, "P1 이미 실행 중")
 
     from utils.db import fetch_kup_products
-    _country = "SG"
+    _country = "SG" if body.product_key.startswith("SG_") else "PL"
     try:
         kup_rows = await asyncio.to_thread(fetch_kup_products, _country)
         db_row = next((r for r in kup_rows if r.get("product_id") == body.product_key), None)
@@ -1772,6 +1772,161 @@ async def v2_p1_start(body: P1StartBody) -> JSONResponse:
 
     asyncio.create_task(_run_p1_v2(run_id, body.product_key, db_row))
     return JSONResponse({"ok": True, "run_id": run_id})
+
+
+# ── P2 AI 가격 분석 (서버에서 Haiku로 6-시나리오 생성) ───────────────────────
+
+class P2AnalyzeBody(BaseModel):
+    product_key: str
+    run_id: str
+    market_type: str = "both"   # "public" | "private" | "both"
+    currency: str = "PLN"
+    country_name: str = "폴란드"
+
+
+async def _run_p2_analyze(run_id: str, product_key: str, currency: str, country_name: str) -> None:
+    """Haiku로 6-시나리오 가격 전략 생성 → P2 보고서 PDF."""
+    stage = "p2"
+    _set_stage(run_id, stage, status="running", step="analyze")
+    await _emit({"phase": "p2", "run_id": run_id, "message": "P2 AI 가격 분석 시작", "level": "info"})
+    try:
+        import os, json as _json
+        import anthropic as _ant
+        from datetime import datetime, timezone as _tz_p2a
+        from analysis.report_p2 import generate_p2_pdf
+
+        api_key = (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_API_KEY","")).strip()
+        if not api_key:
+            raise ValueError("ANTHROPIC_API_KEY 미설정")
+
+        # P1 결과에서 trade_name / key_factors 추출
+        p1_info = _run_store.get(run_id, {}).get("p1", {})
+        p1_result: dict = p1_info.get("result") or {}
+        trade_name = p1_result.get("trade_name") or product_key
+        inn        = p1_result.get("inn") or ""
+        kf         = p1_result.get("key_factors") or {}
+        macro_sum  = kf.get("macro_summary") or p1_result.get("rationale", "")
+
+        # 환율 가져오기 (yfinance 폴백)
+        try:
+            import yfinance as _yf
+            if currency == "PLN":
+                fx_to_usd = float(_yf.Ticker("PLNUSD=X").fast_info.last_price)
+            else:
+                fx_to_usd = 1.0
+        except Exception:
+            fx_to_usd = 0.245  # PLN→USD 폴백
+
+        # Haiku로 6-시나리오 생성
+        _set_stage(run_id, stage, step="haiku")
+        await _emit({"phase": "p2", "run_id": run_id, "message": "Claude Haiku — 가격 전략 생성 중", "level": "info"})
+
+        prompt = f"""당신은 제약 수출 가격 전략 전문가입니다.
+제품: {trade_name} ({inn})
+국가: {country_name} (통화: {currency}, USD 환율: 1 {currency} = {fx_to_usd:.4f} USD)
+거시시장: {macro_sum[:500]}
+
+아래 JSON 형식으로 {country_name} 시장의 수출가격 전략을 작성하세요.
+- 모든 가격은 {currency} 기준
+- FOB 역산식 포함 (현지가 → GST/VAT 제거 → 병원마진 제거 → 수입유통비 제거 → USD 환산)
+- 경쟁사 가격 참고하여 저가진입/기준가/프리미엄 3단계 구분
+- 정확한 숫자 추산 (실제 시장 데이터 기반)
+
+{{
+  "market_summary": "거시시장 1-2문장",
+  "base_price_local": 숫자,
+  "base_price_usd": 숫자,
+  "pricing_method": "AI 분석 (Claude Haiku) — 현지 경쟁사 가격 참고",
+  "competitors": [
+    {{"company": "회사명", "product": "제품명", "ingredient": "성분", "price_local": "가격범위", "price_usd": "USD환산", "source": "출처"}}
+  ],
+  "public_data_source": "공공조달 출처",
+  "private_data_source": "민간시장 출처",
+  "public_scenarios": {{
+    "low":     {{"price_local": 숫자, "price_usd": 숫자, "rationale": "근거 2-3문장", "fob_formula": "역산식", "fob_usd": 숫자}},
+    "base":    {{"price_local": 숫자, "price_usd": 숫자, "rationale": "근거", "fob_formula": "역산식", "fob_usd": 숫자}},
+    "premium": {{"price_local": 숫자, "price_usd": 숫자, "rationale": "근거", "fob_formula": "역산식", "fob_usd": 숫자}}
+  }},
+  "private_scenarios": {{
+    "low":     {{"price_local": 숫자, "price_usd": 숫자, "rationale": "근거", "fob_formula": "역산식", "fob_usd": 숫자}},
+    "base":    {{"price_local": 숫자, "price_usd": 숫자, "rationale": "근거", "fob_formula": "역산식", "fob_usd": 숫자}},
+    "premium": {{"price_local": 숫자, "price_usd": 숫자, "rationale": "근거", "fob_formula": "역산식", "fob_usd": 숫자}}
+  }}
+}}
+
+JSON만 반환하세요."""
+
+        client = _ant.Anthropic(api_key=api_key)
+        msg = await asyncio.to_thread(
+            lambda: client.messages.create(
+                model="claude-haiku-4-5",
+                max_tokens=2000,
+                messages=[{"role": "user", "content": prompt}],
+            )
+        )
+        raw = msg.content[0].text.strip()
+        # JSON 추출
+        start = raw.find("{"); end = raw.rfind("}") + 1
+        p2_result = _json.loads(raw[start:end])
+
+        # P2 PDF 생성
+        _set_stage(run_id, stage, step="pdf")
+        gen_at = datetime.now(_tz_p2a.utc).strftime("%Y-%m-%d")
+        p2_data = {
+            "product_id":            product_key,
+            "trade_name":            trade_name,
+            "inn":                   inn,
+            "country":               "Poland",
+            "country_name":          country_name,
+            "currency":              currency,
+            "fx_to_usd":             fx_to_usd,
+            "generated_at":          gen_at,
+            **p2_result,
+        }
+
+        _reports_dir = ROOT / "reports"
+        _reports_dir.mkdir(parents=True, exist_ok=True)
+        pdf_path = _reports_dir / f"p2_{product_key}_{run_id}.pdf"
+        await asyncio.to_thread(generate_p2_pdf, p2_data, pdf_path)
+
+        # 프론트 표시용 카드 데이터
+        price_cards = {
+            "public":  p2_result.get("public_scenarios", {}),
+            "private": p2_result.get("private_scenarios", {}),
+            "currency": currency,
+            "base_price_local": p2_result.get("base_price_local"),
+            "base_price_usd":   p2_result.get("base_price_usd"),
+            "competitors":      p2_result.get("competitors", []),
+        }
+
+        _set_stage(run_id, stage, status="done", step="done",
+                   pdf=pdf_path.name, price_cards=price_cards, result=p2_result)
+        await _emit({"phase": "p2", "run_id": run_id, "message": "P2 완료", "level": "success"})
+
+    except Exception as exc:
+        _set_stage(run_id, stage, status="error", step="error", error=str(exc))
+        await _emit({"phase": "p2", "run_id": run_id, "message": f"P2 오류: {exc}", "level": "error"})
+
+
+@app.post("/api/v2/p2/analyze")
+async def v2_p2_analyze(body: P2AnalyzeBody) -> JSONResponse:
+    """P2 AI 가격 분석 시작. P1 done 상태 필요."""
+    run_id = body.run_id
+    if not run_id:
+        raise HTTPException(400, "run_id 필요")
+    if _run_store.get(run_id, {}).get("p2", {}).get("status") == "running":
+        raise HTTPException(409, "P2 이미 실행 중")
+    asyncio.create_task(_run_p2_analyze(run_id, body.product_key, body.currency, body.country_name))
+    return JSONResponse({"ok": True, "run_id": run_id})
+
+
+@app.get("/api/v2/p2/cards/{run_id}")
+async def v2_p2_cards(run_id: str) -> JSONResponse:
+    """P2 가격 카드 데이터 반환 (프론트 렌더링용)."""
+    p2 = _run_store.get(run_id, {}).get("p2", {})
+    if p2.get("status") != "done":
+        raise HTTPException(404, "P2 미완료")
+    return JSONResponse(p2.get("price_cards") or {})
 
 
 @app.post("/api/v2/p2/start")

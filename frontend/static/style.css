@@ -1969,3 +1969,147 @@ select:focus { box-shadow: 0 0 0 3px rgba(23,63,120,.15); }
   display: flex; flex-direction: column; gap: 2px;
   font-size: 11px; color: var(--muted, #6b7280);
 }
+
+/* ════ 시장조사 분석 탭 ════ */
+.market-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+  padding: 18px;
+  align-items: start;
+}
+@media (max-width: 900px) { .market-grid { grid-template-columns: 1fr; } }
+
+.market-panel {
+  background: #fff;
+  border-radius: 12px;
+  border: 1px solid #dde4ef;
+  padding: 18px;
+  box-shadow: 0 2px 8px rgba(27,58,107,.06);
+}
+.market-panel-header {
+  display: flex; align-items: center; gap: 10px;
+  margin-bottom: 14px;
+}
+.market-panel-num {
+  background: #1B3A6B; color: #fff;
+  font-size: 12px; font-weight: 700;
+  border-radius: 6px; padding: 3px 8px;
+}
+.market-panel-title {
+  font-size: 16px; font-weight: 700; color: #1B3A6B;
+}
+.market-row {
+  display: flex; align-items: center; gap: 8px;
+  flex-wrap: wrap;
+}
+.mkt-select {
+  flex: 1; min-width: 180px;
+  border: 1px solid #ccd6e8; border-radius: 7px;
+  padding: 7px 10px; font-size: 13px;
+}
+.btn-mkt {
+  white-space: nowrap;
+  background: #1B3A6B; color: #fff;
+  border: none; border-radius: 7px;
+  padding: 8px 14px; font-size: 13px; font-weight: 600;
+  cursor: pointer; transition: background .15s;
+}
+.btn-mkt:hover  { background: #16305c; }
+.btn-mkt:disabled { background: #8fa3c0; cursor: not-allowed; }
+.btn-mkt-full  { flex: 1; }
+.btn-mkt-final {
+  background: #1B3A6B; border: 2px solid #1B3A6B;
+  color: #fff; flex: 1;
+}
+.btn-mkt-final:disabled { background: #aab8cc; border-color: #aab8cc; cursor: not-allowed; }
+
+/* 진행 단계 */
+.mkt-prog-row {
+  display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap;
+}
+.mkt-prog-step {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 11px; color: #888;
+}
+.mkt-prog-dot {
+  width: 20px; height: 20px; border-radius: 50%;
+  background: #e2e8f0; color: #555;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 700; transition: all .2s;
+}
+.mkt-prog-step.running .mkt-prog-dot { background: #f59e0b; color: #fff; }
+.mkt-prog-step.done    .mkt-prog-dot { background: #22c55e; color: #fff; }
+.mkt-prog-step.error   .mkt-prog-dot { background: #ef4444; color: #fff; }
+
+.mkt-note {
+  font-size: 12px; color: #666; margin-top: 6px;
+  padding: 5px 8px; background: #f8fafc; border-radius: 5px;
+}
+.mkt-note-info    { background: #e8f4fd; color: #1565C0; }
+.mkt-note-success { background: #e8f5e9; color: #2E7D32; }
+.mkt-note-error   { background: #fdecea; color: #c62828; }
+
+/* 공공/민간 탭 */
+.mkt-tabs { display: flex; gap: 4px; }
+.mkt-tab {
+  padding: 6px 12px; border-radius: 6px;
+  border: 1px solid #ccd6e8; background: #f5f8fc;
+  color: #555; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.mkt-tab.on { background: #1B3A6B; color: #fff; border-color: #1B3A6B; }
+
+/* 가격 카드 */
+.mkt-price-row {
+  display: flex; gap: 10px; margin-top: 12px;
+}
+.mkt-price-card {
+  flex: 1; border-radius: 9px; padding: 12px 10px; text-align: center;
+  border: 2px solid transparent;
+}
+.mkt-price-low  { background: #e8f0fe; border-color: #1565C0; }
+.mkt-price-base { background: #e8eef8; border-color: #1B3A6B; }
+.mkt-price-prem { background: #f3e8ff; border-color: #6A1B9A; }
+.mkt-pc-label { font-size: 11px; font-weight: 700; color: #444; margin-bottom: 4px; }
+.mkt-pc-price { font-size: 20px; font-weight: 800; color: #1B3A6B; }
+.mkt-pc-sub   { font-size: 11px; color: #888; margin-top: 2px; }
+
+/* 기업 평가 기준 */
+.mkt-criteria-row {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  font-size: 12px; color: #444; padding: 8px 0;
+}
+.mkt-criteria-label { font-weight: 700; color: #1B3A6B; margin-right: 4px; }
+.mkt-criteria-row label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+
+/* Top 10 리스트 */
+.mkt-top10-label {
+  font-size: 13px; font-weight: 700; color: #1B3A6B;
+  margin: 12px 0 6px;
+}
+.mkt-top10-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px; border-radius: 7px;
+  border: 1px solid #e2e8f0; margin-bottom: 5px;
+  cursor: pointer; transition: background .12s;
+  font-size: 13px;
+}
+.mkt-top10-item:hover { background: #f0f5ff; }
+.mkt-top10-item.mkt-top10-done {
+  background: #e8f5e9; border-color: #2E7D32; cursor: default;
+  justify-content: flex-start; gap: 10px;
+}
+.mkt-top10-rank {
+  width: 24px; height: 24px; border-radius: 50%;
+  background: #2E7D32; color: #fff;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 13px; font-weight: 700; flex-shrink: 0;
+}
+.mkt-top10-name { font-weight: 600; color: #1B3A6B; }
+.mkt-top10-sub  { font-size: 11px; color: #888; margin-left: auto; }
+.mkt-top10-num {
+  width: 24px; height: 24px; border-radius: 50%;
+  background: #1B3A6B; color: #fff;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700; flex-shrink: 0;
+}

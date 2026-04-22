@@ -29,6 +29,7 @@
 
   <nav class="nav">
     <a class="tab on" onclick="goTab('main',this)">메인 프리뷰</a>
+    <a class="tab"    onclick="goTab('market',this)">시장조사 분석</a>
     <a class="tab"    onclick="goTab('ahp',this)">인도네시아 파트너</a>
     <a class="tab"    onclick="goTab('rep',this)">보고서</a>
   </nav>
@@ -415,6 +416,138 @@
       <div id="buyer-modal-body"></div>
     </div>
   </div>
+
+  <!-- ════ 시장조사 분석 탭 ════ -->
+  <div id="tab-market" class="tab-panel" style="display:none">
+    <div class="market-grid">
+
+      <!-- ── 01 수출가격 전략 패널 ── -->
+      <div class="market-panel">
+        <div class="market-panel-header">
+          <span class="market-panel-num">01</span>
+          <span class="market-panel-title">수출가격 전략</span>
+        </div>
+
+        <!-- 제품 선택 + 시장 조사 버튼 -->
+        <div class="market-row">
+          <select id="mkt-product-select" class="mkt-select">
+            <option value="PL_cilostazol_cr_200">[개량신약] Cilostazol CR · cilostazol 200mg</option>
+            <option value="PL_ciloduo_cilosta_rosuva">[개량신약] Ciloduo · cilostazol+rosuvastatin</option>
+            <option value="PL_rosumeg_combigel">[개량신약] Rosumeg Combigel · rosuvastatin+omega-3</option>
+            <option value="PL_atmeg_combigel">[개량신약] Atmeg Combigel · atorvastatin+omega-3</option>
+            <option value="PL_gastiin_cr_mosapride">[개량신약] Gastiin CR · mosapride 15mg</option>
+            <option value="PL_omethyl_omega3_2g">[개량신약] Omethyl · omega-3 2g</option>
+          </select>
+          <button class="btn-mkt" id="btn-mkt-p1" onclick="mktRunP1()">
+            <span id="mkt-p1-icon">▶</span> 시장 조사
+          </button>
+        </div>
+        <div class="mkt-prog-row" id="mkt-p1-prog">
+          <div class="mkt-prog-step" id="mkt-p1s-db"><div class="mkt-prog-dot">1</div><div class="mkt-prog-label">DB 조회</div></div>
+          <div class="mkt-prog-step" id="mkt-p1s-ai"><div class="mkt-prog-dot">2</div><div class="mkt-prog-label">AI 분석</div></div>
+          <div class="mkt-prog-step" id="mkt-p1s-ref"><div class="mkt-prog-dot">3</div><div class="mkt-prog-label">논문 검색</div></div>
+          <div class="mkt-prog-step" id="mkt-p1s-pdf"><div class="mkt-prog-dot">4</div><div class="mkt-prog-label">PDF 생성</div></div>
+        </div>
+        <div class="mkt-note" id="mkt-p1-note" style="display:none"></div>
+
+        <!-- 품목 선택 + 공공/민간 탭 + AI 가격 산출 버튼 -->
+        <div class="market-row" style="margin-top:14px">
+          <div class="mkt-tabs">
+            <button class="mkt-tab on"  id="mkt-tab-pub" onclick="mktSetMarket('public')">공공 시장</button>
+            <button class="mkt-tab"     id="mkt-tab-prv" onclick="mktSetMarket('private')">민간 시장</button>
+          </div>
+          <button class="btn-mkt" id="btn-mkt-p2" onclick="mktRunP2()" disabled>
+            <span id="mkt-p2-icon">▶</span> AI 가격 산출
+          </button>
+        </div>
+        <div class="mkt-prog-row" id="mkt-p2-prog" style="display:none">
+          <div class="mkt-prog-step" id="mkt-p2s-analyze"><div class="mkt-prog-dot">1</div><div class="mkt-prog-label">AI 분석</div></div>
+          <div class="mkt-prog-step" id="mkt-p2s-haiku"><div class="mkt-prog-dot">2</div><div class="mkt-prog-label">가격 생성</div></div>
+          <div class="mkt-prog-step" id="mkt-p2s-pdf"><div class="mkt-prog-dot">3</div><div class="mkt-prog-label">PDF 생성</div></div>
+        </div>
+        <div class="mkt-note" id="mkt-p2-note" style="display:none"></div>
+
+        <!-- 가격 카드 (저가진입 / 기준가 / 프리미엄) -->
+        <div id="mkt-price-cards" style="display:none">
+          <div class="mkt-price-row" id="mkt-price-row-pub">
+            <div class="mkt-price-card mkt-price-low"  id="mkt-pc-pub-low">
+              <div class="mkt-pc-label">저가 진입</div>
+              <div class="mkt-pc-price" id="mkt-pc-pub-low-price">—</div>
+              <div class="mkt-pc-sub"   id="mkt-pc-pub-low-sub">USD —</div>
+            </div>
+            <div class="mkt-price-card mkt-price-base" id="mkt-pc-pub-base">
+              <div class="mkt-pc-label">기 준 가</div>
+              <div class="mkt-pc-price" id="mkt-pc-pub-base-price">—</div>
+              <div class="mkt-pc-sub"   id="mkt-pc-pub-base-sub">USD —</div>
+            </div>
+            <div class="mkt-price-card mkt-price-prem" id="mkt-pc-pub-prem">
+              <div class="mkt-pc-label">프리미엄</div>
+              <div class="mkt-pc-price" id="mkt-pc-pub-prem-price">—</div>
+              <div class="mkt-pc-sub"   id="mkt-pc-pub-prem-sub">USD —</div>
+            </div>
+          </div>
+          <div class="mkt-price-row" id="mkt-price-row-prv" style="display:none">
+            <div class="mkt-price-card mkt-price-low"  id="mkt-pc-prv-low">
+              <div class="mkt-pc-label">저가 진입</div>
+              <div class="mkt-pc-price" id="mkt-pc-prv-low-price">—</div>
+              <div class="mkt-pc-sub"   id="mkt-pc-prv-low-sub">USD —</div>
+            </div>
+            <div class="mkt-price-card mkt-price-base" id="mkt-pc-prv-base">
+              <div class="mkt-pc-label">기 준 가</div>
+              <div class="mkt-pc-price" id="mkt-pc-prv-base-price">—</div>
+              <div class="mkt-pc-sub"   id="mkt-pc-prv-base-sub">USD —</div>
+            </div>
+            <div class="mkt-price-card mkt-price-prem" id="mkt-pc-prv-prem">
+              <div class="mkt-pc-label">프리미엄</div>
+              <div class="mkt-pc-price" id="mkt-pc-prv-prem-price">—</div>
+              <div class="mkt-pc-sub"   id="mkt-pc-prv-prem-sub">USD —</div>
+            </div>
+          </div>
+        </div>
+      </div><!-- /market-panel 01 -->
+
+      <!-- ── 02 바이어 발굴 패널 ── -->
+      <div class="market-panel">
+        <div class="market-panel-header">
+          <span class="market-panel-num">02</span>
+          <span class="market-panel-title">바이어 발굴</span>
+        </div>
+
+        <!-- 기업 평가 기준 체크박스 -->
+        <div class="mkt-criteria-row">
+          <span class="mkt-criteria-label">기업 평가 기준</span>
+          <label><input type="checkbox" id="mkt-crit-size"> ① 매출규모</label>
+          <label><input type="checkbox" id="mkt-crit-pipe"> ② 파이프라인</label>
+          <label><input type="checkbox" id="mkt-crit-mfg">  ③ 제조소 보유</label>
+          <label><input type="checkbox" id="mkt-crit-imp">  ④ 수입 경험</label>
+          <label><input type="checkbox" id="mkt-crit-chain"> ⑤ 약국체인 운영</label>
+        </div>
+
+        <!-- 바이어 발굴 버튼 -->
+        <div class="market-row" style="margin-top:8px">
+          <button class="btn-mkt btn-mkt-full" id="btn-mkt-p3" onclick="mktRunP3()" disabled>
+            <span id="mkt-p3-icon">▶</span> 바이어 발굴
+          </button>
+          <button class="btn-mkt btn-mkt-final" id="btn-mkt-final" onclick="mktDownloadFinal()" disabled>
+            ↓ 최종 보고서 다운로드
+          </button>
+        </div>
+        <div class="mkt-prog-row" id="mkt-p3-prog" style="display:none">
+          <div class="mkt-prog-step" id="mkt-p3s-crawl"><div class="mkt-prog-dot">1</div><div class="mkt-prog-label">크롤링</div></div>
+          <div class="mkt-prog-step" id="mkt-p3s-enrich"><div class="mkt-prog-dot">2</div><div class="mkt-prog-label">기업 분석</div></div>
+          <div class="mkt-prog-step" id="mkt-p3s-pdf"><div class="mkt-prog-dot">3</div><div class="mkt-prog-label">PDF 생성</div></div>
+        </div>
+        <div class="mkt-note" id="mkt-p3-note" style="display:none"></div>
+
+        <!-- Top 10 리스트 -->
+        <div id="mkt-p3-result" style="display:none">
+          <div class="mkt-top10-label">Top 10</div>
+          <div id="mkt-top10-list"></div>
+        </div>
+      </div><!-- /market-panel 02 -->
+
+    </div><!-- /market-grid -->
+  </div><!-- /tab-market -->
 
   <!-- ════ 인도네시아 AHP 파트너 탭 ════ -->
   <div id="ahp" class="page">

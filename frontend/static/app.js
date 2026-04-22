@@ -2193,3 +2193,469 @@ initP2Strategy();       // 수출 가격 전략 초기화
   _syncP3ProductLabel();
 })();
 loadNews();             // 우루과이 시장 뉴스 즉시 로드
+
+/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+   §MKT. 시장조사 분석 탭 (v2 API — run_id 기반)
+   P1 시장조사 → P2 AI 가격산출 → P3 바이어발굴 → 최종 보고서
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
+
+/** 현재 활성 run_id (sessionStorage 동기) */
+let _mktRunId    = sessionStorage.getItem('mkt_run_id') || null;
+/** 공공/민간 탭 */
+let _mktMarket   = 'public';
+/** 폴링 타이머 */
+let _mktPollTimer = null;
+
+/* ── 공공 / 민간 탭 전환 ──────────────────────────────────── */
+function mktSetMarket(market) {
+  _mktMarket = market;
+  document.getElementById('mkt-tab-pub').classList.toggle('on', market === 'public');
+  document.getElementById('mkt-tab-prv').classList.toggle('on', market === 'private');
+  const pubRow = document.getElementById('mkt-price-row-pub');
+  const prvRow = document.getElementById('mkt-price-row-prv');
+  if (pubRow) pubRow.style.display = market === 'public' ? '' : 'none';
+  if (prvRow) prvRow.style.display = market === 'private' ? '' : 'none';
+}
+
+/* ── 공통 유틸 ───────────────────────────────────────────── */
+function _mktNote(id, msg, type) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = msg;
+  el.className = 'mkt-note' + (type ? ' mkt-note-' + type : '');
+  el.style.display = msg ? '' : 'none';
+}
+
+function _mktProgReset(rowId) {
+  const row = document.getElementById(rowId);
+  if (!row) return;
+  row.querySelectorAll('.mkt-prog-step').forEach(s => {
+    s.classList.remove('active', 'done');
+  });
+  row.style.display = 'none';
+}
+
+/**
+ * P1 진행 단계 업데이트
+ * steps: db → ai → ref → pdf → done
+ */
+function _mktSetP1Prog(step) {
+  const row = document.getElementById('mkt-p1-prog');
+  if (!row) return;
+  row.style.display = '';
+  const ids    = ['mkt-p1s-db', 'mkt-p1s-ai', 'mkt-p1s-ref', 'mkt-p1s-pdf'];
+  const byStep = { analyze: 0, refs: 1, pdf: 2, done: 3, error: -1 };
+  const idx    = byStep[step] !== undefined ? byStep[step] : 0;
+  ids.forEach((id, i) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.toggle('done',   i < idx || step === 'done');
+    el.classList.toggle('active', i === idx && step !== 'done' && step !== 'error');
+  });
+}
+
+/**
+ * P2 진행 단계 업데이트
+ * steps: analyze → haiku → pdf → done
+ */
+function _mktSetP2Prog(step) {
+  const row = document.getElementById('mkt-p2-prog');
+  if (!row) return;
+  row.style.display = '';
+  const ids    = ['mkt-p2s-analyze', 'mkt-p2s-haiku', 'mkt-p2s-pdf'];
+  const byStep = { analyze: 0, haiku: 1, pdf: 2, done: 2, error: -1 };
+  const idx    = byStep[step] !== undefined ? byStep[step] : 0;
+  ids.forEach((id, i) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.toggle('done',   step === 'done' || i < idx);
+    el.classList.toggle('active', i === idx && step !== 'done' && step !== 'error');
+  });
+}
+
+/**
+ * P3 진행 단계 업데이트
+ * steps: build → done
+ */
+function _mktSetP3Prog(step) {
+  const row = document.getElementById('mkt-p3-prog');
+  if (!row) return;
+  row.style.display = '';
+  const ids = ['mkt-p3s-crawl', 'mkt-p3s-enrich', 'mkt-p3s-pdf'];
+  ids.forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.toggle('done',   step === 'done');
+    el.classList.toggle('active', step === 'build');
+  });
+}
+
+/* ── 폴링 ────────────────────────────────────────────────── */
+function _mktStartPoll() {
+  if (_mktPollTimer) clearInterval(_mktPollTimer);
+  _mktPollTimer = setInterval(_mktPollStatus, 2000);
+}
+
+function _mktStopPoll() {
+  if (_mktPollTimer) { clearInterval(_mktPollTimer); _mktPollTimer = null; }
+}
+
+async function _mktPollStatus() {
+  if (!_mktRunId) { _mktStopPoll(); return; }
+  let data;
+  try {
+    const res = await fetch('/api/v2/status/' + _mktRunId);
+    if (!res.ok) return;
+    data = await res.json();
+  } catch { return; }
+
+  const stages = data.stages || {};
+  const p1 = stages.p1 || {};
+  const p2 = stages.p2 || {};
+  const p3 = stages.p3 || {};
+  const fn = stages.final || {};
+
+  /* P1 진행 반영 */
+  if (p1.status === 'running' || p1.status === 'done') {
+    _mktSetP1Prog(p1.step || 'analyze');
+  }
+  if (p1.status === 'done') {
+    _mktNote('mkt-p1-note', 'P1 시장조사 완료', 'success');
+    document.getElementById('mkt-p1-icon').textContent = '✓';
+    document.getElementById('btn-mkt-p1').disabled = true;
+    document.getElementById('btn-mkt-p2').disabled = false;
+    document.getElementById('btn-mkt-p3').disabled = false;
+  } else if (p1.status === 'error') {
+    _mktSetP1Prog('error');
+    _mktNote('mkt-p1-note', 'P1 오류: ' + (p1.error || '알 수 없음'), 'error');
+    document.getElementById('mkt-p1-icon').textContent = '▶';
+    document.getElementById('btn-mkt-p1').disabled = false;
+  }
+
+  /* P2 진행 반영 */
+  if (p2.status === 'running') {
+    _mktSetP2Prog(p2.step || 'analyze');
+  }
+  if (p2.status === 'done') {
+    _mktSetP2Prog('done');
+    _mktNote('mkt-p2-note', 'AI 가격 산출 완료', 'success');
+    document.getElementById('mkt-p2-icon').textContent = '✓';
+    document.getElementById('btn-mkt-p2').disabled = true;
+    _mktLoadPriceCards();
+  } else if (p2.status === 'error') {
+    _mktSetP2Prog('error');
+    _mktNote('mkt-p2-note', 'P2 오류: ' + (p2.error || '알 수 없음'), 'error');
+    document.getElementById('mkt-p2-icon').textContent = '▶';
+    document.getElementById('btn-mkt-p2').disabled = false;
+  }
+
+  /* P3 진행 반영 */
+  if (p3.status === 'running') {
+    _mktSetP3Prog(p3.step || 'build');
+  }
+  if (p3.status === 'done') {
+    _mktSetP3Prog('done');
+    document.getElementById('mkt-p3-icon').textContent = '✓';
+    document.getElementById('btn-mkt-p3').disabled = true;
+    _mktRenderTop10Done();
+  } else if (p3.status === 'error') {
+    _mktSetP3Prog('error');
+    _mktNote('mkt-p3-note', 'P3 오류: ' + (p3.error || '알 수 없음'), 'error');
+    document.getElementById('mkt-p3-icon').textContent = '▶';
+    document.getElementById('btn-mkt-p3').disabled = false;
+  }
+
+  /* 최종 보고서 버튼 활성화 */
+  const p1Done = p1.status === 'done';
+  const p2Done = p2.status === 'done';
+  const p3Done = p3.status === 'done';
+  document.getElementById('btn-mkt-final').disabled = !(p1Done && p2Done && p3Done);
+
+  /* 최종 진행 중 */
+  if (fn.status === 'running') {
+    const finalBtn = document.getElementById('btn-mkt-final');
+    if (finalBtn) finalBtn.textContent = '⏳ 보고서 생성 중…';
+  }
+
+  /* 모두 끝나면 폴링 중단 */
+  if (p1Done && p2Done && p3Done && fn.status !== 'running') {
+    _mktStopPoll();
+  }
+}
+
+/* ── P1 시장 조사 ─────────────────────────────────────────── */
+function mktRunP1() {
+  const select = document.getElementById('mkt-product-select');
+  const productKey = select ? select.value : '';
+  if (!productKey) { alert('제품을 선택하세요.'); return; }
+
+  /* 새 run_id 생성 (서버에 맡김) */
+  _mktRunId = null;
+  sessionStorage.removeItem('mkt_run_id');
+
+  const btn  = document.getElementById('btn-mkt-p1');
+  const icon = document.getElementById('mkt-p1-icon');
+  btn.disabled  = true;
+  icon.textContent = '⏳';
+  document.getElementById('btn-mkt-p2').disabled = true;
+  document.getElementById('btn-mkt-p3').disabled = true;
+  document.getElementById('btn-mkt-final').disabled = true;
+  _mktProgReset('mkt-p1-prog');
+  _mktNote('mkt-p1-note', '', '');
+  const priceCardsEl = document.getElementById('mkt-price-cards');
+  if (priceCardsEl) priceCardsEl.style.display = 'none';
+  const p3Result = document.getElementById('mkt-p3-result');
+  if (p3Result) p3Result.style.display = 'none';
+
+  fetch('/api/v2/p1/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ product_key: productKey, run_id: '' }),
+  })
+    .then(r => r.json())
+    .then(d => {
+      if (!d.ok) throw new Error(d.detail || 'P1 시작 실패');
+      _mktRunId = d.run_id;
+      sessionStorage.setItem('mkt_run_id', _mktRunId);
+      _mktNote('mkt-p1-note', '시장조사 진행 중…', 'info');
+      _mktSetP1Prog('analyze');
+      _mktStartPoll();
+    })
+    .catch(err => {
+      _mktNote('mkt-p1-note', '오류: ' + err.message, 'error');
+      btn.disabled  = false;
+      icon.textContent = '▶';
+    });
+}
+
+/* ── P2 AI 가격 산출 ─────────────────────────────────────── */
+function mktRunP2() {
+  if (!_mktRunId) { alert('먼저 시장 조사를 실행하세요.'); return; }
+  const select = document.getElementById('mkt-product-select');
+  const productKey = select ? select.value : '';
+
+  const btn  = document.getElementById('btn-mkt-p2');
+  const icon = document.getElementById('mkt-p2-icon');
+  btn.disabled  = true;
+  icon.textContent = '⏳';
+  _mktProgReset('mkt-p2-prog');
+  _mktNote('mkt-p2-note', '', '');
+  const priceCardsEl = document.getElementById('mkt-price-cards');
+  if (priceCardsEl) priceCardsEl.style.display = 'none';
+
+  fetch('/api/v2/p2/analyze', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      run_id:       _mktRunId,
+      product_key:  productKey,
+      currency:     'PLN',
+      country_name: '폴란드',
+    }),
+  })
+    .then(r => r.json())
+    .then(d => {
+      if (!d.ok) throw new Error(d.detail || 'P2 시작 실패');
+      _mktNote('mkt-p2-note', 'AI 가격 분석 중…', 'info');
+      _mktSetP2Prog('analyze');
+      _mktStartPoll();
+    })
+    .catch(err => {
+      _mktNote('mkt-p2-note', '오류: ' + err.message, 'error');
+      btn.disabled  = false;
+      icon.textContent = '▶';
+    });
+}
+
+/* ── P2 가격 카드 렌더링 ──────────────────────────────────── */
+async function _mktLoadPriceCards() {
+  if (!_mktRunId) return;
+  try {
+    const res = await fetch('/api/v2/p2/cards/' + _mktRunId);
+    if (!res.ok) return;
+    const cards = await res.json();
+    _mktRenderPriceCards(cards);
+  } catch { /* ignore */ }
+}
+
+function _mktRenderPriceCards(cards) {
+  const wrap = document.getElementById('mkt-price-cards');
+  if (!wrap) return;
+
+  const scenarios = { public: cards.public || {}, private: cards.private || {} };
+  const currency  = cards.currency || 'PLN';
+  const tiers = ['low', 'base', 'premium'];
+
+  ['pub', 'prv'].forEach(prefix => {
+    const mkt = prefix === 'pub' ? 'public' : 'private';
+    tiers.forEach(tier => {
+      const sc   = (scenarios[mkt] || {})[tier] || {};
+      const priceEl = document.getElementById('mkt-pc-' + prefix + '-' + (tier === 'premium' ? 'prem' : tier) + '-price');
+      const subEl   = document.getElementById('mkt-pc-' + prefix + '-' + (tier === 'premium' ? 'prem' : tier) + '-sub');
+      if (priceEl) priceEl.textContent = sc.price_local ? sc.price_local.toLocaleString() + ' ' + currency : '—';
+      if (subEl)   subEl.textContent   = sc.price_usd   ? 'USD ' + sc.price_usd.toFixed(2) : 'USD —';
+    });
+  });
+
+  wrap.style.display = '';
+  mktSetMarket(_mktMarket);  // 현재 탭 기준으로 행 표시
+}
+
+/* ── P3 바이어 발굴 ───────────────────────────────────────── */
+function mktRunP3() {
+  if (!_mktRunId) { alert('먼저 시장 조사를 실행하세요.'); return; }
+  const select = document.getElementById('mkt-product-select');
+  const productKey = select ? select.value : '';
+
+  /* 선택된 기업 평가 기준 수집 */
+  const criteria = [];
+  if (document.getElementById('mkt-crit-size') && document.getElementById('mkt-crit-size').checked) criteria.push('매출규모');
+  if (document.getElementById('mkt-crit-pipe') && document.getElementById('mkt-crit-pipe').checked) criteria.push('파이프라인');
+  if (document.getElementById('mkt-crit-mfg')  && document.getElementById('mkt-crit-mfg').checked)  criteria.push('제조소보유');
+  if (document.getElementById('mkt-crit-imp')  && document.getElementById('mkt-crit-imp').checked)  criteria.push('수입경험');
+  if (document.getElementById('mkt-crit-chain')&& document.getElementById('mkt-crit-chain').checked) criteria.push('약국체인');
+
+  const btn  = document.getElementById('btn-mkt-p3');
+  const icon = document.getElementById('mkt-p3-icon');
+  btn.disabled  = true;
+  icon.textContent = '⏳';
+  _mktProgReset('mkt-p3-prog');
+  _mktNote('mkt-p3-note', '', '');
+  const p3Result = document.getElementById('mkt-p3-result');
+  if (p3Result) p3Result.style.display = 'none';
+
+  fetch('/api/v2/p3/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      run_id:      _mktRunId,
+      product_key: productKey,
+      companies:   criteria,
+    }),
+  })
+    .then(r => r.json())
+    .then(d => {
+      if (!d.ok) throw new Error(d.detail || 'P3 시작 실패');
+      _mktNote('mkt-p3-note', '바이어 발굴 진행 중…', 'info');
+      _mktSetP3Prog('build');
+      _mktStartPoll();
+    })
+    .catch(err => {
+      _mktNote('mkt-p3-note', '오류: ' + err.message, 'error');
+      btn.disabled  = false;
+      icon.textContent = '▶';
+    });
+}
+
+function _mktRenderTop10Done() {
+  const p3Result = document.getElementById('mkt-p3-result');
+  const listEl   = document.getElementById('mkt-top10-list');
+  if (!p3Result || !listEl) return;
+
+  listEl.innerHTML =
+    '<div class="mkt-top10-item mkt-top10-done">' +
+    '<span class="mkt-top10-rank">✓</span>' +
+    '<span class="mkt-top10-name">TOP 10 바이어 리스트 PDF 생성 완료</span>' +
+    '<span class="mkt-top10-sub">최종 보고서에 포함됩니다</span>' +
+    '</div>';
+  p3Result.style.display = '';
+}
+
+/* ── 최종 보고서 다운로드 ─────────────────────────────────── */
+async function mktDownloadFinal() {
+  if (!_mktRunId) { alert('먼저 P1·P2·P3를 모두 완료하세요.'); return; }
+  const select = document.getElementById('mkt-product-select');
+  const productKey = select ? select.value : '';
+  const btn = document.getElementById('btn-mkt-final');
+  btn.disabled = true;
+  btn.textContent = '⏳ 보고서 생성 중…';
+
+  try {
+    /* 최종 병합 시작 */
+    const startRes = await fetch('/api/v2/final/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        run_id:       _mktRunId,
+        product_key:  productKey,
+        country_name: '폴란드',
+      }),
+    });
+    const startData = await startRes.json();
+    if (!startData.ok) throw new Error(startData.detail || '최종 보고서 시작 실패');
+
+    /* 최종 완료까지 폴링 */
+    _mktStartPoll();
+    await _mktWaitFinalDone();
+
+    /* 다운로드 */
+    window.location.href = '/api/v2/download/' + _mktRunId + '/final';
+    btn.textContent = '📄 최종 보고서 다운로드';
+    btn.disabled = false;
+
+  } catch (err) {
+    alert('오류: ' + err.message);
+    btn.textContent = '📄 최종 보고서 다운로드';
+    btn.disabled = false;
+  }
+}
+
+function _mktWaitFinalDone() {
+  return new Promise((resolve, reject) => {
+    let tries = 0;
+    const t = setInterval(async () => {
+      tries++;
+      if (tries > 60) { clearInterval(t); reject(new Error('최종 보고서 생성 시간 초과')); return; }
+      try {
+        const res  = await fetch('/api/v2/status/' + _mktRunId);
+        const data = await res.json();
+        const fn   = (data.stages || {}).final || {};
+        if (fn.status === 'done')  { clearInterval(t); resolve(); }
+        if (fn.status === 'error') { clearInterval(t); reject(new Error(fn.error || '최종 보고서 오류')); }
+      } catch { /* retry */ }
+    }, 2000);
+  });
+}
+
+/* ── 탭 진입 시 이전 run_id 복원 ────────────────────────── */
+(function _mktInit() {
+  const saved = sessionStorage.getItem('mkt_run_id');
+  if (!saved) return;
+  _mktRunId = saved;
+  /* 이전 상태 복원을 위해 한 번 상태 조회 */
+  fetch('/api/v2/status/' + saved)
+    .then(r => r.json())
+    .then(data => {
+      const stages = data.stages || {};
+      const p1 = stages.p1 || {};
+      const p2 = stages.p2 || {};
+      const p3 = stages.p3 || {};
+
+      if (p1.status === 'running' || p2.status === 'running' || p3.status === 'running') {
+        _mktStartPoll();
+      }
+      if (p1.status === 'done') {
+        _mktSetP1Prog('done');
+        document.getElementById('btn-mkt-p1').disabled = true;
+        document.getElementById('mkt-p1-icon').textContent = '✓';
+        document.getElementById('btn-mkt-p2').disabled = false;
+        document.getElementById('btn-mkt-p3').disabled = false;
+        _mktNote('mkt-p1-note', 'P1 시장조사 완료 (이전 세션)', 'success');
+      }
+      if (p2.status === 'done') {
+        _mktSetP2Prog('done');
+        document.getElementById('btn-mkt-p2').disabled = true;
+        document.getElementById('mkt-p2-icon').textContent = '✓';
+        _mktLoadPriceCards();
+      }
+      if (p3.status === 'done') {
+        _mktSetP3Prog('done');
+        document.getElementById('btn-mkt-p3').disabled = true;
+        document.getElementById('mkt-p3-icon').textContent = '✓';
+        _mktRenderTop10Done();
+      }
+      const allDone = p1.status === 'done' && p2.status === 'done' && p3.status === 'done';
+      document.getElementById('btn-mkt-final').disabled = !allDone;
+    })
+    .catch(() => { /* 서버 재시작됐으면 그냥 무시 */ });
+})();
