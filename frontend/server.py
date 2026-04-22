@@ -1523,6 +1523,355 @@ async def api_uy_news() -> JSONResponse:
         return JSONResponse({"ok": False, "error": str(exc)[:120], "items": []})
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# run_id 기반 P1 / P2 / P3 / 최종 파이프라인 (SG 양식 v2)
+# ══════════════════════════════════════════════════════════════════════════════
+
+import uuid as _uuid_mod
+import time as _time_mod
+
+# 실행 상태 저장소 (메모리). run_id → {p1, p2, p3, cover, final} 각 상태
+_run_store: dict[str, dict[str, Any]] = {}
+
+
+def _new_run_id() -> str:
+    from datetime import datetime, timezone as _tz_r
+    ts = datetime.now(_tz_r.utc).strftime("%Y%m%d_%H%M%S")
+    uid = str(_uuid_mod.uuid4())[:6]
+    return f"run_{ts}_{uid}"
+
+
+def _run_stage(run_id: str, stage: str) -> dict:
+    return _run_store.setdefault(run_id, {}).setdefault(
+        stage, {"status": "idle", "pdf": None, "error": None}
+    )
+
+
+def _set_stage(run_id: str, stage: str, **kw: Any) -> None:
+    s = _run_stage(run_id, stage)
+    s.update(kw)
+
+
+# ── P1: 시장조사 ──────────────────────────────────────────────────────────────
+
+async def _run_p1_v2(run_id: str, product_key: str, db_row: dict | None) -> None:
+    """P1 시장조사 분석 + 보고서 PDF 생성."""
+    stage = "p1"
+    _set_stage(run_id, stage, status="running", step="analyze")
+    await _emit({"phase": "p1", "run_id": run_id, "message": "P1 분석 시작", "level": "info"})
+    try:
+        from datetime import datetime, timezone as _tz_p1
+        from analysis.sg_export_analyzer import analyze_product
+        from analysis.perplexity_references import fetch_references
+        from analysis.report_p1 import generate_p1_pdf
+
+        # 분석
+        result = await analyze_product(product_key, db_row)
+        _set_stage(run_id, stage, step="refs")
+        await _emit({"phase": "p1", "run_id": run_id, "message": "논문 검색 중…", "level": "info"})
+
+        refs = await fetch_references(product_key)
+
+        # DB 메타 추출
+        inn       = (db_row or {}).get("inn_name") or (db_row or {}).get("inn_label", "")
+        hs_code   = (db_row or {}).get("hs_code", "3004.90")
+        trade     = (db_row or {}).get("trade_name") or result.get("trade_name", product_key)
+
+        # key_factors 추출
+        kf = result.get("key_factors") or {}
+
+        p1_data = {
+            "product_id":   product_key,
+            "trade_name":   trade,
+            "inn":          inn,
+            "hs_code":      hs_code,
+            "country":      "Poland",
+            "country_name": "폴란드",
+            "generated_at": datetime.now(_tz_p1.utc).strftime("%Y-%m-%d"),
+            "macro": {
+                "population":         kf.get("population", "-"),
+                "gdp_per_capita":     kf.get("gdp_per_capita", "-"),
+                "pharma_market":      kf.get("pharma_market_size", "-"),
+                "health_expenditure": kf.get("health_expenditure", "-"),
+                "disease_prevalence": kf.get("disease_prevalence", "-"),
+                "target_market_size": kf.get("target_market_size", "-"),
+                "summary":            kf.get("macro_summary") or result.get("rationale", "-"),
+            },
+            "regulation": {
+                "registration_status": kf.get("registration_status", "-"),
+                "entry_channel":       kf.get("entry_channel", "-"),
+                "tariff":              kf.get("tariff", "-"),
+            },
+            "pricing": {
+                "reference_price": kf.get("reference_price", "-"),
+                "competitors":     kf.get("competitor_prices") or [],
+                "pricing_note":    kf.get("pricing_note", "-"),
+            },
+            "risks": {
+                "approval_timeline": kf.get("approval_timeline", "-"),
+                "competition":       kf.get("competition", "-"),
+                "formulary":         kf.get("formulary", "-"),
+            },
+            "references": refs,
+            "sources":    kf.get("sources") or result.get("sources") or [],
+        }
+
+        _set_stage(run_id, stage, step="pdf")
+        await _emit({"phase": "p1", "run_id": run_id, "message": "P1 PDF 생성 중…", "level": "info"})
+
+        _reports_dir = ROOT / "reports"
+        _reports_dir.mkdir(parents=True, exist_ok=True)
+        pdf_path = _reports_dir / f"p1_{product_key}_{run_id}.pdf"
+        await asyncio.to_thread(generate_p1_pdf, p1_data, pdf_path)
+
+        _set_stage(run_id, stage, status="done", step="done", pdf=pdf_path.name)
+        await _emit({"phase": "p1", "run_id": run_id, "message": "P1 완료", "level": "success"})
+
+    except Exception as exc:
+        _set_stage(run_id, stage, status="error", step="error", error=str(exc))
+        await _emit({"phase": "p1", "run_id": run_id, "message": f"P1 오류: {exc}", "level": "error"})
+
+
+# ── P2: 가격전략 ──────────────────────────────────────────────────────────────
+
+async def _run_p2_v2(run_id: str, product_key: str, p2_payload: dict) -> None:
+    """P2 수출가격전략 보고서 생성."""
+    stage = "p2"
+    _set_stage(run_id, stage, status="running", step="build")
+    await _emit({"phase": "p2", "run_id": run_id, "message": "P2 보고서 생성 중…", "level": "info"})
+    try:
+        from analysis.report_p2 import generate_p2_pdf
+
+        _reports_dir = ROOT / "reports"
+        _reports_dir.mkdir(parents=True, exist_ok=True)
+        pdf_path = _reports_dir / f"p2_{product_key}_{run_id}.pdf"
+        await asyncio.to_thread(generate_p2_pdf, p2_payload, pdf_path)
+
+        _set_stage(run_id, stage, status="done", step="done", pdf=pdf_path.name)
+        await _emit({"phase": "p2", "run_id": run_id, "message": "P2 완료", "level": "success"})
+
+    except Exception as exc:
+        _set_stage(run_id, stage, status="error", step="error", error=str(exc))
+        await _emit({"phase": "p2", "run_id": run_id, "message": f"P2 오류: {exc}", "level": "error"})
+
+
+# ── P3: 바이어리스트 ──────────────────────────────────────────────────────────
+
+async def _run_p3_v2(run_id: str, product_key: str, companies: list) -> None:
+    """P3 바이어리스트 보고서 생성."""
+    stage = "p3"
+    _set_stage(run_id, stage, status="running", step="build")
+    await _emit({"phase": "p3", "run_id": run_id, "message": "P3 보고서 생성 중…", "level": "info"})
+    try:
+        from datetime import datetime, timezone as _tz_p3
+        from analysis.report_p3 import generate_p3_pdf
+
+        p3_data = {
+            "product_id":   product_key,
+            "trade_name":   product_key,
+            "country":      "Poland",
+            "country_name": "폴란드",
+            "generated_at": datetime.now(_tz_p3.utc).strftime("%Y-%m-%d"),
+            "companies":    companies,
+        }
+
+        _reports_dir = ROOT / "reports"
+        _reports_dir.mkdir(parents=True, exist_ok=True)
+        pdf_path = _reports_dir / f"p3_{product_key}_{run_id}.pdf"
+        await asyncio.to_thread(generate_p3_pdf, p3_data, pdf_path)
+
+        _set_stage(run_id, stage, status="done", step="done", pdf=pdf_path.name)
+        await _emit({"phase": "p3", "run_id": run_id, "message": "P3 완료", "level": "success"})
+
+    except Exception as exc:
+        _set_stage(run_id, stage, status="error", step="error", error=str(exc))
+        await _emit({"phase": "p3", "run_id": run_id, "message": f"P3 오류: {exc}", "level": "error"})
+
+
+# ── 최종 보고서 병합 ──────────────────────────────────────────────────────────
+
+async def _run_final_v2(run_id: str, product_key: str, country_name: str, generated_at: str) -> None:
+    """표지 생성 + P2 + P3 + P1 병합 → 최종 보고서."""
+    stage = "final"
+    _set_stage(run_id, stage, status="running", step="cover")
+    await _emit({"phase": "final", "run_id": run_id, "message": "표지 생성 중…", "level": "info"})
+    try:
+        from analysis.report_cover import generate_cover_pdf
+        from analysis.report_final import build_final_report
+
+        _reports_dir = ROOT / "reports"
+        _reports_dir.mkdir(parents=True, exist_ok=True)
+
+        # 표지
+        cover_path = _reports_dir / f"cover_{product_key}_{run_id}.pdf"
+        await asyncio.to_thread(
+            generate_cover_pdf,
+            country_name,
+            generated_at,
+            cover_path,
+        )
+
+        _set_stage(run_id, stage, step="merge")
+        await _emit({"phase": "final", "run_id": run_id, "message": "보고서 병합 중…", "level": "info"})
+
+        final_path = await asyncio.to_thread(
+            build_final_report,
+            run_id,
+            product_key,
+            _reports_dir,
+        )
+
+        _set_stage(run_id, stage, status="done", step="done", pdf=final_path.name)
+        await _emit({"phase": "final", "run_id": run_id, "message": "최종 보고서 완료", "level": "success"})
+
+    except Exception as exc:
+        _set_stage(run_id, stage, status="error", step="error", error=str(exc))
+        await _emit({"phase": "final", "run_id": run_id, "message": f"최종 보고서 오류: {exc}", "level": "error"})
+
+
+# ── API 엔드포인트 ────────────────────────────────────────────────────────────
+
+class P1StartBody(BaseModel):
+    product_key: str
+    run_id: str = ""
+
+
+class P2StartBody(BaseModel):
+    product_key: str
+    run_id: str = ""
+    p2_data: dict = {}
+
+
+class P3StartBody(BaseModel):
+    product_key: str
+    run_id: str = ""
+    companies: list = []
+
+
+class FinalStartBody(BaseModel):
+    product_key: str
+    run_id: str
+    country_name: str = "폴란드"
+    generated_at: str = ""
+
+
+@app.post("/api/v2/p1/start")
+async def v2_p1_start(body: P1StartBody) -> JSONResponse:
+    """P1 시장조사 파이프라인 시작. run_id 없으면 자동 생성."""
+    run_id = body.run_id or _new_run_id()
+    if _run_store.get(run_id, {}).get("p1", {}).get("status") == "running":
+        raise HTTPException(409, "P1 이미 실행 중")
+
+    from utils.db import fetch_kup_products
+    _country = "SG"
+    try:
+        kup_rows = await asyncio.to_thread(fetch_kup_products, _country)
+        db_row = next((r for r in kup_rows if r.get("product_id") == body.product_key), None)
+    except Exception:
+        db_row = None
+
+    asyncio.create_task(_run_p1_v2(run_id, body.product_key, db_row))
+    return JSONResponse({"ok": True, "run_id": run_id})
+
+
+@app.post("/api/v2/p2/start")
+async def v2_p2_start(body: P2StartBody) -> JSONResponse:
+    """P2 가격전략 보고서 생성 시작."""
+    run_id = body.run_id or _new_run_id()
+    if _run_store.get(run_id, {}).get("p2", {}).get("status") == "running":
+        raise HTTPException(409, "P2 이미 실행 중")
+    asyncio.create_task(_run_p2_v2(run_id, body.product_key, body.p2_data))
+    return JSONResponse({"ok": True, "run_id": run_id})
+
+
+@app.post("/api/v2/p3/start")
+async def v2_p3_start(body: P3StartBody) -> JSONResponse:
+    """P3 바이어리스트 보고서 생성 시작."""
+    run_id = body.run_id or _new_run_id()
+    if _run_store.get(run_id, {}).get("p3", {}).get("status") == "running":
+        raise HTTPException(409, "P3 이미 실행 중")
+    asyncio.create_task(_run_p3_v2(run_id, body.product_key, body.companies))
+    return JSONResponse({"ok": True, "run_id": run_id})
+
+
+@app.post("/api/v2/final/start")
+async def v2_final_start(body: FinalStartBody) -> JSONResponse:
+    """최종 보고서 병합 시작. P1+P2+P3 모두 done 상태여야 함."""
+    run_id = body.run_id
+    run = _run_store.get(run_id, {})
+
+    not_done = [
+        stage for stage in ("p1", "p2", "p3")
+        if run.get(stage, {}).get("status") != "done"
+    ]
+    if not_done:
+        raise HTTPException(
+            400,
+            f"다음 단계가 아직 완료되지 않았습니다: {', '.join(not_done).upper()}",
+        )
+
+    from datetime import datetime, timezone as _tz_fin
+    gen_at = body.generated_at or datetime.now(_tz_fin.utc).strftime("%Y-%m-%d")
+    asyncio.create_task(_run_final_v2(run_id, body.product_key, body.country_name, gen_at))
+    return JSONResponse({"ok": True, "run_id": run_id})
+
+
+@app.get("/api/v2/status/{run_id}")
+async def v2_run_status(run_id: str) -> JSONResponse:
+    """run_id 전체 상태 조회."""
+    run = _run_store.get(run_id)
+    if not run:
+        return JSONResponse({"run_id": run_id, "stages": {}, "all_done": False})
+
+    all_done = all(
+        run.get(s, {}).get("status") == "done"
+        for s in ("p1", "p2", "p3")
+    )
+    return JSONResponse({
+        "run_id":   run_id,
+        "stages":   run,
+        "all_done": all_done,
+    })
+
+
+@app.get("/api/v2/download/{run_id}/final")
+async def v2_download_final(run_id: str) -> Any:
+    """최종 보고서 다운로드."""
+    run   = _run_store.get(run_id, {})
+    final = run.get("final", {})
+    if final.get("status") != "done" or not final.get("pdf"):
+        raise HTTPException(404, "최종 보고서 미생성")
+    pdf_path = ROOT / "reports" / final["pdf"]
+    if not pdf_path.is_file():
+        raise HTTPException(404, "PDF 파일 없음")
+    return FileResponse(
+        str(pdf_path),
+        media_type="application/pdf",
+        filename=pdf_path.name,
+        content_disposition_type="attachment",
+    )
+
+
+@app.get("/api/v2/download/{run_id}/{stage}")
+async def v2_download_stage(run_id: str, stage: str) -> Any:
+    """개별 단계 PDF 다운로드 (stage: p1/p2/p3/cover)."""
+    if stage not in ("p1", "p2", "p3", "cover", "final"):
+        raise HTTPException(400, "유효하지 않은 stage")
+    run  = _run_store.get(run_id, {})
+    info = run.get(stage, {})
+    if info.get("status") != "done" or not info.get("pdf"):
+        raise HTTPException(404, f"{stage.upper()} PDF 미생성")
+    pdf_path = ROOT / "reports" / info["pdf"]
+    if not pdf_path.is_file():
+        raise HTTPException(404, "PDF 파일 없음")
+    return FileResponse(
+        str(pdf_path),
+        media_type="application/pdf",
+        filename=pdf_path.name,
+        content_disposition_type="inline",
+    )
+
+
 @app.get("/")
 async def index() -> FileResponse:
     index_path = STATIC / "index.html"
@@ -1543,11 +1892,12 @@ app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 
 
 def main() -> None:
+    import os
     import uvicorn
 
-    parser = argparse.ArgumentParser(description="SG 분석 대시보드")
+    parser = argparse.ArgumentParser(description="Poland 분석 대시보드")
     parser.add_argument("--host", default=DEFAULT_HOST)
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", DEFAULT_PORT)))
     parser.add_argument("--open", action="store_true")
     args = parser.parse_args()
 

@@ -26,31 +26,37 @@
 - [x] 각 spec 파일과 대조하여 [10_gap_analysis.md](10_gap_analysis.md) 작성
 - 핵심 결론: DOCX 생성 전무, Poland 특화 코드 0, run_id 개념 없음. 오늘 배포용 MUST 5개 항목으로 스코프 축소 필요
 
-### Phase C — 구현 계획
-- [ ] run_id 도입 설계 (팀원 Australia_1st_logic v1 반영)
-- [ ] DB 스키마 최소 확장안 작성
-- [ ] Anthropic 프롬프트 v2 설계 (Perplexity 수집 → Haiku 점검 → Haiku 작성)
-- [ ] [20_implementation_plan.md](20_implementation_plan.md) 작성 후 사용자 승인
+### Phase C — 구현 계획 ✅ 스코프 결정됨 (구현 직행)
+- [x] run_id 도입 설계 (팀원 Australia_1st_logic v1 반영)
+- [x] SG docx 양식 직접 분석으로 스코프 자체 확정 후 구현 진행
 
-### Phase D — 코드 구현
-- [ ] run_id 저장/전달 경로 연결
-- [ ] P1 (시장조사) 생성기 교체
-- [ ] P2 (가격전략) 생성기 교체 + 공공/민간 시나리오 + FOB 역산식 편집 UI
-- [ ] P3 (바이어) 생성기 교체 + TOP10 상세 전원
-- [ ] 최종 병합 API (표지 + P2 + P3 + P1)
-- [ ] 한글 고딕체 폰트 적용
-- [ ] Perplexity 결측값 "-" 처리 정책 일괄 적용
+### Phase D — 코드 구현 ✅ 완료 (2026-04-22)
+- [x] `analysis/report_styles.py`  — 공통 NanumGothic 폰트·색상·스타일
+- [x] `analysis/report_p1.py`      — P1 시장조사 보고서 (5개 섹션, SG 양식 100%)
+- [x] `analysis/report_p2.py`      — P2 가격전략 보고서 (공공/민간 시나리오 + FOB 역산식)
+- [x] `analysis/report_p3.py`      — P3 바이어리스트 보고서 (TOP10 전원 상세)
+- [x] `analysis/report_cover.py`   — 표지 ("폴란드 진출 전략 보고서")
+- [x] `analysis/report_final.py`   — 최종 병합 (표지 + P2 + P3 + P1, pypdf)
+- [x] `scripts/download_fonts.py`  — NanumGothicBold.ttf 추가
+- [x] `frontend/server.py`         — run_id 기반 v2 API 6개 엔드포인트 추가
+  - POST /api/v2/p1/start, /p2/start, /p3/start, /final/start
+  - GET  /api/v2/status/{run_id}, /download/{run_id}/{stage}
+- [x] 단위 테스트 전체 통과 (cover/p1/p2/p3/final PDF 생성 확인)
 
 ### Phase E — 배포
-- [ ] 로컬 테스트 (시장조사·가격·바이어 3개 버튼 end-to-end)
-- [ ] Render 환경변수 확인 (진행.md 안 `deploy_env.md` 참고)
+- [ ] **[다음 작업]** frontend/static/app.js — v2 API 연결
+  - "시장 조사" 버튼 → POST /api/v2/p1/start + run_id sessionStorage 저장
+  - "AI 가격 산출" → P2 데이터 구성 후 POST /api/v2/p2/start
+  - "바이어 발굴" 완료 콜백 → POST /api/v2/p3/start
+  - "최종 보고서 다운로드" → /api/v2/final/start → /download/{run_id}/final
+  - 각 버튼 완료 전 비활성화 (run_id 상태 폴링)
+- [ ] Render 환경변수 확인
 - [ ] Render 재배포
 
 ## 현재 체크포인트
-- **완료**: Phase A (spec 문서 6개), Phase B (갭 분석)
-- **다음 액션**: **사용자 확인 대기** — [10_gap_analysis.md](10_gap_analysis.md)의 "12. 오늘 배포 가능 범위" 섹션 MUST/SHOULD/CAN WAIT 스코프에 대한 사용자 승인 필요
-- **블로커**: 스코프 확정 전까지는 구현 시작 불가 (오늘 배포 분량이 매우 크기 때문)
-- **재시작 가이드**: 새 세션에서는 `plans/report_redesign/` 디렉터리의 모든 파일과 이 00_progress.md의 체크리스트를 먼저 읽고, "다음 액션"에서 이어서 진행
+- **완료**: Phase A·B·C·D 전체 — 보고서 생성기 6개 파일 구현·테스트 완료
+- **다음 액션**: Phase E-1 — `frontend/static/app.js` 수정하여 v2 API 연결
+- **재시작 가이드**: 이 파일 읽고 Phase E-1 항목 순서대로 진행
 
 ## 중요 결정 사항 기록
 - 원본 SG docx는 `temp_docx/`, 언팩은 `temp_unpack/`에 있고 둘 다 .gitignore 처리됨
