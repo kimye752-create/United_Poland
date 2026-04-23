@@ -2,10 +2,10 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "sg-dashboard",
+      "name": "poland-dashboard",
       "runtimeExecutable": "python",
-      "runtimeArgs": ["-m", "uvicorn", "frontend.server:app", "--host", "127.0.0.1", "--port", "8765"],
-      "port": 8765
+      "runtimeArgs": ["start_server.py"],
+      "port": 8766
     }
   ]
 }

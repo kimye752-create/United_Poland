@@ -29,6 +29,11 @@ temp_unpack/
 
 # Claude Code local settings (per-user permissions cache)
 .claude/settings.local.json
+# Claude Code internal worktrees (temporary, not for repo)
+.claude/worktrees/
+
+# Test output artifacts
+reports/test/
 
 # Node
 node_modules/

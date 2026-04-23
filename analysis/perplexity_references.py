@@ -22,6 +22,32 @@ from typing import Any
 # 등재 품목: 임상 근거 + 싱가포르 현지 시장 쿼리
 # 미등재 품목(개량신약): 규제 진입 경로 + 복합제 승인 사례 쿼리
 _QUERIES: dict[str, str] = {
+    # ── 폴란드(PL) 품목 ────────────────────────────────────────────────────────
+    "PL_cilostazol_cr_200": (
+        "cilostazol sustained release 200mg URPL Poland registration clinical evidence "
+        "peripheral artery disease NFZ Refundacja reimbursement cardiovascular guidelines Europe"
+    ),
+    "PL_ciloduo_cilosta_rosuva": (
+        "cilostazol rosuvastatin combination drug clinical study cardiovascular Poland "
+        "URPL EMA registration approval combination product fixed dose peripheral artery disease"
+    ),
+    "PL_rosumeg_combigel": (
+        "rosuvastatin omega-3 fixed dose combination clinical evidence dyslipidemia "
+        "EMA registration Poland URPL cardiovascular outcomes trial statin omega-3"
+    ),
+    "PL_atmeg_combigel": (
+        "atorvastatin omega-3 combination drug clinical study hypertriglyceridemia "
+        "EMA approval Poland URPL lipid lowering combination therapy evidence"
+    ),
+    "PL_gastiin_cr_mosapride": (
+        "mosapride clinical evidence gastroparesis functional dyspepsia European regulatory "
+        "Poland URPL registration prokinetic sustained release gastric motility guidelines"
+    ),
+    "PL_omethyl_omega3_2g": (
+        "omega-3 acid ethyl esters 2g single capsule hypertriglyceridemia clinical trial "
+        "REDUCE-IT STRENGTH URPL EMA registration Poland cardiovascular outcomes"
+    ),
+    # ── 싱가포르(SG) 품목 ──────────────────────────────────────────────────────
     "SG_hydrine_hydroxyurea_500": (
         "hydroxyurea hospital procurement Singapore MOH tender clinical evidence "
         "sickle cell chronic myeloid leukemia treatment guidelines Asia"
@@ -58,6 +84,14 @@ _QUERIES: dict[str, str] = {
 
 # 각 품목의 쿼리 초점 유형 (프롬프트 커스터마이징용)
 _QUERY_FOCUS: dict[str, str] = {
+    # 폴란드 품목
+    "PL_cilostazol_cr_200":      "regulatory_pathway",
+    "PL_ciloduo_cilosta_rosuva": "regulatory_pathway",
+    "PL_rosumeg_combigel":       "regulatory_pathway",
+    "PL_atmeg_combigel":         "regulatory_pathway",
+    "PL_gastiin_cr_mosapride":   "regulatory_pathway",
+    "PL_omethyl_omega3_2g":      "regulatory_pathway",
+    # 싱가포르 품목
     "SG_hydrine_hydroxyurea_500": "clinical_evidence",
     "SG_gadvoa_gadobutrol_604": "clinical_evidence",
     "SG_sereterol_activair": "clinical_evidence",
@@ -93,8 +127,18 @@ async def fetch_references(
         return []
 
     focus = _QUERY_FOCUS.get(product_id, "clinical_evidence")
+    is_poland = product_id.startswith("PL_")
 
-    if focus == "regulatory_pathway":
+    if is_poland:
+        system_msg = (
+            "You are a pharmaceutical regulatory expert specializing in Poland and "
+            "Central Eastern European markets. Focus on URPL drug registration pathways, "
+            "NFZ Refundacja reimbursement, EMA MRP/DCP procedures, and Polish market entry."
+        )
+        reason_instruction = (
+            "반드시 한국어로: 이 자료가 폴란드 URPL 등록 또는 NFZ 급여 판단에 관련 있는 이유를 한 문장으로 요약"
+        )
+    elif focus == "regulatory_pathway":
         system_msg = (
             "You are a pharmaceutical regulatory expert specializing in Singapore HSA "
             "and Southeast Asian drug registration. Focus on regulatory approval pathways, "

@@ -48,7 +48,7 @@ async def _lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="UY Analysis Dashboard", version="3.0.0", lifespan=_lifespan)
+app = FastAPI(title="Poland Analysis Dashboard", version="3.0.0", lifespan=_lifespan)
 
 import os as _os
 _cors_origins = _os.environ.get("CORS_ORIGINS", "*").split(",")
@@ -125,8 +125,17 @@ async def trigger_analyze(body: AnalyzeBody | None = None) -> JSONResponse:
     async def _run() -> None:
         _analysis_cache["running"] = True
         try:
-            from analysis.sg_export_analyzer import analyze_all
+            from analysis.pl_export_analyzer import analyze_product as _pl_analyze
             from analysis.perplexity_references import fetch_all_references
+
+            async def analyze_all(use_perplexity: bool = True):
+                import asyncio as _asyncio
+                from analysis.pl_export_analyzer import _PL_PRODUCT_META
+                tasks = [
+                    _pl_analyze(pid, None)
+                    for pid in _PL_PRODUCT_META
+                ]
+                return list(await _asyncio.gather(*tasks))
 
             results = await analyze_all(use_perplexity=req.use_perplexity)
             pids = [r["product_id"] for r in results]
@@ -281,13 +290,55 @@ async def api_news() -> JSONResponse:
 
 # ── 거시지표 ──────────────────────────────────────────────────────────────────
 
+def _pl_macro_payload() -> dict[str, Any]:
+    from utils.pl_macro import get_pl_macro
+    rows = get_pl_macro()
+    by_label = {str(r.get("label", "")): r for r in rows}
+
+    def pick(label: str, fallback_value: str, fallback_source: str) -> tuple[str, str]:
+        row = by_label.get(label) or {}
+        return str(row.get("value") or fallback_value), str(row.get("sub") or fallback_source)
+
+    gdp, gdp_src = pick("1인당 GDP", "$21,300", "2024 · IMF")
+    pop, pop_src = pick("인구", "3,800만 명", "2024 · GUS")
+    pharma, pharma_src = pick("의약품 시장 규모", "$100억", "2024 · IQVIA")
+    imports, imports_src = pick("의약품 수입 의존도", "~70%", "2024 · KOTRA")
+    pop_digits = "".join(ch for ch in pop if ch.isdigit())
+    if len(pop_digits) >= 7:
+        pop = f"{round(int(pop_digits) / 10000):,}만 명"
+    if "억" in pharma:
+        pharma = "$10.0B"
+    return {
+        "gdp_per_capita": gdp,
+        "gdp_source": gdp_src,
+        "population": pop,
+        "pop_source": pop_src,
+        "pharma_market": pharma,
+        "pharma_source": pharma_src,
+        "real_growth": "3.0%",
+        "growth_source": "2024 · IMF",
+        "import_dep": imports,
+        "import_source": imports_src,
+    }
+
+
 @app.get("/api/macro")
 async def api_macro() -> JSONResponse:
-    from utils.pl_macro import get_pl_macro
-    return JSONResponse(get_pl_macro())
+    return JSONResponse(_pl_macro_payload())
 
 
-# ── 환율 (yfinance SGD/KRW) ───────────────────────────────────────────────────
+@app.get("/api/preview/stats")
+async def preview_stats() -> JSONResponse:
+    macro = _pl_macro_payload()
+    return JSONResponse({
+        "gdp": {"value": macro["gdp_per_capita"], "source": macro["gdp_source"]},
+        "population": {"value": macro["population"], "source": macro["pop_source"]},
+        "pharma_market": {"value": macro["pharma_market"], "source": macro["pharma_source"]},
+        "import_dep": {"value": macro["import_dep"], "source": macro["import_source"]},
+    })
+
+
+# ── 환율 (yfinance PLN/KRW) ───────────────────────────────────────────────────
 
 _exchange_cache: dict[str, Any] = {"data": None, "ts": 0.0}
 _EXCHANGE_TTL_SEC = 0.0
@@ -312,6 +363,7 @@ async def api_exchange() -> JSONResponse:
             "usd_krw": round(usd_krw, 2),
             "pln_usd": round(pln_usd, 4),
             "eur_pln": round(eur_pln, 4),
+            "usd_pln": round(1 / pln_usd, 4) if pln_usd else 4.10,
             "source": "Yahoo Finance",
             "fetched_at": _time.time(),
             "ok": True,
@@ -329,6 +381,7 @@ async def api_exchange() -> JSONResponse:
             "usd_krw": 1393.0,
             "pln_usd": 0.244,
             "eur_pln": 4.25,
+            "usd_pln": 4.10,
             "source": "폴백 (Yahoo Finance 연결 실패)",
             "fetched_at": _time.time(),
             "ok": False,
@@ -345,12 +398,14 @@ _pipeline_tasks: dict[str, dict[str, Any]] = {}
 async def _run_pipeline_for_product(product_key: str) -> None:
     task = _pipeline_tasks[product_key]
     try:
+        is_pl = product_key.startswith("PL_")
+
         # 0. DB 조회 (Supabase)
         task.update({"step": "db_load", "step_label": "Supabase 데이터 로드 중…"})
         await _emit({"phase": "pipeline", "message": f"{product_key} — DB 조회 중", "level": "info"})
 
         from utils.db import fetch_kup_products
-        _country = "UY" if product_key.startswith("UY_") else "SG"
+        _country = "PL" if is_pl else ("UY" if product_key.startswith("UY_") else "SG")
         kup_rows = await asyncio.to_thread(fetch_kup_products, _country)
         db_row = next((r for r in kup_rows if r.get("product_id") == product_key), None)
 
@@ -361,7 +416,10 @@ async def _run_pipeline_for_product(product_key: str) -> None:
         task.update({"step": "analyze", "step_label": "Claude 분석 중…"})
         await _emit({"phase": "pipeline", "message": f"{product_key} — 분석 시작", "level": "info"})
 
-        from analysis.sg_export_analyzer import analyze_product
+        if is_pl:
+            from analysis.pl_export_analyzer import analyze_product
+        else:
+            from analysis.sg_export_analyzer import analyze_product
         result = await analyze_product(product_key, db_row)
         task["result"] = result
         verdict = result.get("verdict") or "미분석"
@@ -380,26 +438,71 @@ async def _run_pipeline_for_product(product_key: str) -> None:
         await _emit({"phase": "pipeline", "message": "PDF 보고서 생성 중…", "level": "info"})
 
         from datetime import datetime, timezone as _tz
-        from report_generator import build_report, render_pdf
 
         _ts = datetime.now(_tz.utc).strftime("%Y%m%d_%H%M%S")
         _reports_dir = ROOT / "reports"
         _reports_dir.mkdir(parents=True, exist_ok=True)
 
-        # kup_rows는 Step 0에서 이미 비동기로 가져왔으므로 재사용 (DB 이중 조회 방지)
-        _refs_map = {product_key: refs}
-        _report = await asyncio.to_thread(
-            lambda: build_report(
-                kup_rows,
-                datetime.now(_tz.utc).isoformat(),
-                [result],
-                references=_refs_map,
+        if is_pl:
+            from analysis.report_p1 import generate_p1_pdf
+
+            inn = (db_row or {}).get("inn_name") or (db_row or {}).get("inn_label", result.get("inn", ""))
+            hs_code = (db_row or {}).get("hs_code", "3004.90")
+            trade = (db_row or {}).get("trade_name") or result.get("trade_name", product_key)
+            kf = result.get("key_factors") or {}
+            p1_data = {
+                "product_id": product_key,
+                "trade_name": trade,
+                "inn": inn,
+                "hs_code": hs_code,
+                "country": "Poland",
+                "country_name": "폴란드",
+                "generated_at": datetime.now(_tz.utc).strftime("%Y-%m-%d"),
+                "macro": {
+                    "population": kf.get("population", "-"),
+                    "gdp_per_capita": kf.get("gdp_per_capita", "-"),
+                    "pharma_market": kf.get("pharma_market_size", "-"),
+                    "health_expenditure": kf.get("health_expenditure", "-"),
+                    "disease_prevalence": kf.get("disease_prevalence", "-"),
+                    "target_market_size": kf.get("target_market_size", "-"),
+                    "summary": kf.get("macro_summary") or result.get("rationale", "-"),
+                },
+                "regulation": {
+                    "registration_status": kf.get("registration_status", "-"),
+                    "entry_channel": kf.get("entry_channel", "-"),
+                    "tariff": kf.get("tariff", "-"),
+                },
+                "pricing": {
+                    "reference_price": kf.get("reference_price", "-"),
+                    "competitors": kf.get("competitor_prices") or [],
+                    "pricing_note": kf.get("pricing_note", "-"),
+                },
+                "risks": {
+                    "approval_timeline": kf.get("approval_timeline", "-"),
+                    "competition": kf.get("competition", "-"),
+                    "formulary": kf.get("formulary", "-"),
+                },
+                "references": refs,
+                "sources": kf.get("sources") or result.get("sources") or [],
+            }
+            _pdf_name = f"p1_{product_key}_{_ts}.pdf"
+            _pdf_path = _reports_dir / _pdf_name
+            await asyncio.to_thread(generate_p1_pdf, p1_data, _pdf_path)
+        else:
+            from report_generator import build_report, render_pdf
+            _refs_map = {product_key: refs}
+            _report = await asyncio.to_thread(
+                lambda: build_report(
+                    kup_rows,
+                    datetime.now(_tz.utc).isoformat(),
+                    [result],
+                    references=_refs_map,
+                )
             )
-        )
-        _prefix = "uy_report" if product_key.startswith("UY_") else "sg_report"
-        _pdf_name = f"{_prefix}_{product_key}_{_ts}.pdf"
-        _pdf_path = _reports_dir / _pdf_name
-        await asyncio.to_thread(render_pdf, _report, _pdf_path)
+            _prefix = "uy_report" if product_key.startswith("UY_") else "sg_report"
+            _pdf_name = f"{_prefix}_{product_key}_{_ts}.pdf"
+            _pdf_path = _reports_dir / _pdf_name
+            await asyncio.to_thread(render_pdf, _report, _pdf_path)
 
         task["pdf"] = _pdf_name
         task.update({"status": "done", "step": "done", "step_label": "완료"})
@@ -557,7 +660,11 @@ def _latest_report_pdf() -> Path | None:
     reports_dir = ROOT / "reports"
     if not reports_dir.exists():
         return None
-    pdfs = [p for p in reports_dir.glob("sg_report_*.pdf") if p.is_file()]
+    pdfs = [
+        p for pattern in ("p1_PL_*.pdf", "pl_report_*.pdf", "sg_report_*.pdf")
+        for p in reports_dir.glob(pattern)
+        if p.is_file()
+    ]
     if not pdfs:
         return None
     return max(pdfs, key=lambda p: p.stat().st_mtime)
@@ -588,7 +695,10 @@ async def trigger_report(body: ReportBody | None = None) -> JSONResponse:
                 None, lambda: subprocess.run(cmd, capture_output=True, text=True)
             )
             reports_dir = ROOT / "reports"
-            pdfs = sorted(reports_dir.glob("sg_report_*.pdf"), reverse=True)
+            pdfs = sorted(
+                list(reports_dir.glob("p1_PL_*.pdf")) + list(reports_dir.glob("sg_report_*.pdf")),
+                reverse=True,
+            )
             _report_cache["path"] = str(pdfs[0]) if pdfs else None
         finally:
             _report_cache["running"] = False
@@ -600,7 +710,10 @@ async def trigger_report(body: ReportBody | None = None) -> JSONResponse:
 @app.get("/api/report/status")
 async def report_status() -> dict[str, Any]:
     reports_dir = ROOT / "reports"
-    pdfs = [p for p in reports_dir.glob("sg_report_*.pdf")] if reports_dir.exists() else []
+    pdfs = (
+        list(reports_dir.glob("p1_PL_*.pdf")) + list(reports_dir.glob("sg_report_*.pdf"))
+        if reports_dir.exists() else []
+    )
     latest = _latest_report_pdf()
     return {
         "running": _report_cache["running"],
@@ -635,6 +748,52 @@ async def download_report(name: str | None = None, inline: bool = False) -> Any:
     )
 
 
+@app.get("/api/report/combined")
+async def download_combined_report(key: str | None = None) -> Any:
+    """최신 P1/P2/P3 PDF를 묶어 최종 보고서로 반환하는 호환 엔드포인트."""
+    reports_dir = ROOT / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+
+    def latest(pattern: str) -> Path | None:
+        files = [p for p in reports_dir.glob(pattern) if p.is_file()]
+        return max(files, key=lambda p: p.stat().st_mtime) if files else None
+
+    key_part = f"{key}*" if key else "PL_*"
+    candidates = [
+        latest(f"p1_{key_part}.pdf"),
+        latest("pl_p2_*.pdf"),
+        latest(f"pl_buyers_{key_part}.pdf") or latest("pl_buyers_*.pdf"),
+    ]
+    pdfs = [p for p in candidates if p]
+    if not pdfs:
+        raise HTTPException(404, "아직 생성된 보고서가 없습니다.")
+
+    from datetime import datetime, timezone as _tz_combined
+    out_name = f"pl_combined_{datetime.now(_tz_combined.utc).strftime('%Y%m%d_%H%M%S')}.pdf"
+    out_path = reports_dir / out_name
+    try:
+        from pypdf import PdfWriter
+        writer = PdfWriter()
+        for pdf in pdfs:
+            writer.append(str(pdf))
+        with out_path.open("wb") as fh:
+            writer.write(fh)
+    except Exception:
+        if len(pdfs) == 1:
+            out_path = pdfs[0]
+            out_name = out_path.name
+        else:
+            raise
+
+    return FileResponse(
+        str(out_path),
+        media_type="application/pdf",
+        filename=out_name,
+        content_disposition_type="attachment",
+        headers={"X-PDF-Name": out_name},
+    )
+
+
 # ── 2공정 가격 전략 PDF ───────────────────────────────────────────────────────
 
 class P2ReportBody(BaseModel):
@@ -659,7 +818,7 @@ async def generate_p2_report(body: P2ReportBody) -> JSONResponse:
     _reports_dir.mkdir(parents=True, exist_ok=True)
 
     safe_name = re.sub(r"[^\w가-힣]", "_", body.product_name)[:30] or "product"
-    pdf_name  = f"sg_p2_{safe_name}_{_ts}.pdf"
+    pdf_name  = f"pl_p2_{safe_name}_{_ts}.pdf"
     pdf_path  = _reports_dir / pdf_name
 
     p2_data = {
@@ -732,7 +891,7 @@ async def _run_p2_ai_pipeline(report_path: str, market: str) -> None:
 {{
   "product_name": "제품명 (없으면 '미상')",
   "ref_price_sgd": 숫자 또는 null,
-  "ref_price_currency": "SGD 또는 USD",
+  "ref_price_currency": "PLN 또는 USD",
   "ref_price_text": "원문 가격 텍스트 (없으면 빈 문자열)",
   "competitor_prices": [{{"name": "경쟁사명", "price_sgd": 숫자}}],
   "market_context": "시장 맥락 요약 (1-2문장)",
@@ -741,8 +900,8 @@ async def _run_p2_ai_pipeline(report_path: str, market: str) -> None:
 }}
 
 가격 추출 규칙 (반드시 준수):
-- '참고 SGD X.XX', 'SGD X.XX 수준', 'DPMQ ... 참고 SGD X.XX' 등 SGD 금액이 포함된 모든 표현에서 숫자를 추출하세요.
-- 'PBS 방법론적 추산', '싱가포르 약가 아님' 같은 면책 문구가 있어도 SGD 숫자는 ref_price_sgd에 넣으세요.
+- '참고 PLN X.XX', 'PLN X.XX 수준', '가격 ... PLN X.XX' 등 PLN 금액이 포함된 모든 표현에서 숫자를 추출하세요.
+- 폴란드 현지 약가·경쟁사 가격으로 보이는 PLN 숫자는 ref_price_sgd에 넣으세요. 필드명은 프론트 호환을 위해 유지합니다.
 - 보고서의 '참고 가격', '가격 포지셔닝', 'DPMQ' 섹션을 특히 확인하세요.
 - USD($) 금액만 있다면 ref_price_sgd는 null로, ref_price_currency는 'USD'로, ref_price_text에 원문 그대로 기록하세요."""
 
@@ -772,7 +931,7 @@ async def _run_p2_ai_pipeline(report_path: str, market: str) -> None:
         _p2_ai_task["extracted"] = extracted
         await _emit({
             "phase": "p2_pipeline",
-            "message": f"가격 추출 완료 — 참조가: SGD {extracted.get('ref_price_sgd', '미확인')}",
+            "message": f"가격 추출 완료 — 참조가: PLN {extracted.get('ref_price_sgd', '미확인')}",
             "level": "success",
         })
 
@@ -781,17 +940,17 @@ async def _run_p2_ai_pipeline(report_path: str, market: str) -> None:
         await _emit({"phase": "p2_pipeline", "message": "yfinance 환율 조회", "level": "info"})
 
         exchange_rates: dict[str, Any] = {
-            "sgd_krw": 1085.0, "usd_krw": 1393.0,
-            "sgd_usd": 0.7795, "source": "폴백값 (Yahoo Finance 연결 실패)",
+            "sgd_krw": 340.0, "usd_krw": 1393.0,
+            "sgd_usd": 0.2440, "source": "폴백값 (Yahoo Finance 연결 실패)",
         }
         try:
             import yfinance as yf  # type: ignore[import]
 
             def _fetch_rates() -> dict[str, Any]:
                 return {
-                    "sgd_krw": round(float(yf.Ticker("SGDKRW=X").fast_info.last_price), 2),
+                    "sgd_krw": round(float(yf.Ticker("PLNKRW=X").fast_info.last_price), 2),
                     "usd_krw": round(float(yf.Ticker("USDKRW=X").fast_info.last_price), 2),
-                    "sgd_usd": round(float(yf.Ticker("SGDUSD=X").fast_info.last_price), 4),
+                    "sgd_usd": round(float(yf.Ticker("PLNUSD=X").fast_info.last_price), 4),
                     "source": "Yahoo Finance (실시간)",
                 }
 
@@ -802,7 +961,7 @@ async def _run_p2_ai_pipeline(report_path: str, market: str) -> None:
         _p2_ai_task["exchange_rates"] = exchange_rates
         await _emit({
             "phase": "p2_pipeline",
-            "message": f"환율 — 1 SGD = {exchange_rates['sgd_krw']} KRW",
+            "message": f"환율 — 1 PLN = {exchange_rates['sgd_krw']} KRW",
             "level": "success",
         })
 
@@ -811,13 +970,13 @@ async def _run_p2_ai_pipeline(report_path: str, market: str) -> None:
         await _emit({"phase": "p2_pipeline", "message": "Claude Haiku — 최종 가격 전략 분석", "level": "info"})
 
         ref_price    = extracted.get("ref_price_sgd") or 0
-        ref_display  = f"SGD {float(ref_price):.2f}" if ref_price else (extracted.get("ref_price_text") or "미확인")
+        ref_display  = f"PLN {float(ref_price):.2f}" if ref_price else (extracted.get("ref_price_text") or "미확인")
         sgd_krw      = exchange_rates["sgd_krw"]
-        market_label = "공공 시장 (ALPS/조달청 채널)" if market == "public" else "민간 시장 (병원·약국·체인 채널)"
+        market_label = "공공 시장 (NFZ/eZamówienia 조달 채널)" if market == "public" else "민간 시장 (병원·약국·도매 채널)"
         verdict_src  = extracted.get("verdict", "미상")
         competitor_json = json.dumps(extracted.get("competitor_prices", []), ensure_ascii=False)
 
-        analysis_prompt = f"""싱가포르 수출 가격 전략을 수립해주세요.
+        analysis_prompt = f"""폴란드 수출 가격 전략을 수립해주세요.
 
 ## 추출된 보고서 정보
 - 제품명: {extracted.get('product_name', '미상')}
@@ -826,15 +985,15 @@ async def _run_p2_ai_pipeline(report_path: str, market: str) -> None:
 - 참조가 원문: {extracted.get('ref_price_text', '없음')}
 - HS 코드: {extracted.get('hs_code', '미상')}
 - 시장: {market_label}
-- 현재 환율: 1 SGD = {sgd_krw:.2f} KRW (실시간 Yahoo Finance)
+- 현재 환율: 1 PLN = {sgd_krw:.2f} KRW (실시간 Yahoo Finance)
 - 경쟁사 가격: {competitor_json}
 - 시장 맥락: {extracted.get('market_context', '정보 없음')}
 
 ## 요청
-1. 싱가포르 제약 시장의 특성, 판정 결과, 시장 구분을 종합해 최종 수출 권고가를 산정하세요.
+1. 폴란드 제약 시장의 특성, 판정 결과, 시장 구분을 종합해 최종 수출 권고가를 산정하세요.
 2. 시나리오는 공격·평균·보수 3개로 구분하세요. 각 시나리오마다:
    - 가격 근거·포지셔닝 전략·적합 상황을 포함한 한 문단(3-4문장)으로 reason을 작성하세요.
-   - 구체적인 계산식을 formula 필드에 작성하세요 (예: SGD 9.87 × 0.85 = SGD 8.39).
+   - 구체적인 계산식을 formula 필드에 작성하세요 (예: PLN 39.87 × 0.85 = PLN 33.89).
 3. rationale은 3-4문장으로 시장 근거·판정 근거·리스크를 포함해 서술하세요.
 
 아래 JSON 형식으로만 응답하세요 (다른 텍스트 없이):
@@ -842,7 +1001,7 @@ async def _run_p2_ai_pipeline(report_path: str, market: str) -> None:
   "final_price_sgd": 숫자,
   "rationale": "산정 이유 3-4문장",
   "scenarios": [
-    {{"name": "공격", "price_sgd": 숫자, "reason": "저마진 포지셔닝 정의·근거·적합 상황을 포함한 한 문단", "formula": "계산식 (예: SGD 9.87 × 0.85 = SGD 8.39)"}},
+    {{"name": "공격", "price_sgd": 숫자, "reason": "저마진 포지셔닝 정의·근거·적합 상황을 포함한 한 문단", "formula": "계산식 (예: PLN 39.87 × 0.85 = PLN 33.89)"}},
     {{"name": "평균", "price_sgd": 숫자, "reason": "중간 포지셔닝 정의·근거·적합 상황을 포함한 한 문단", "formula": "계산식"}},
     {{"name": "보수", "price_sgd": 숫자, "reason": "고마진 포지셔닝 정의·근거·적합 상황을 포함한 한 문단", "formula": "계산식"}}
   ]
@@ -872,20 +1031,20 @@ async def _run_p2_ai_pipeline(report_path: str, market: str) -> None:
                 "scenarios": [
                     {"name": "공격", "price_sgd": round(final_est * 0.88, 2),
                      "reason": "저마진 포지셔닝 — 시장 진입 초기, 자사가 손해를 감수하며 가격경쟁력을 앞세워 점유율을 선점합니다.",
-                     "formula": f"SGD {final_est:.2f} × 0.88 = SGD {round(final_est * 0.88, 2):.2f}"},
+                     "formula": f"PLN {final_est:.2f} × 0.88 = PLN {round(final_est * 0.88, 2):.2f}"},
                     {"name": "평균", "price_sgd": round(final_est, 2),
                      "reason": "중간 포지셔닝 — 리스크와 마진의 균형을 유지하는 기본 산정가입니다.",
-                     "formula": f"SGD {final_est:.2f} (기준가 그대로)"},
+                     "formula": f"PLN {final_est:.2f} (기준가 그대로)"},
                     {"name": "보수", "price_sgd": round(final_est * 1.12, 2),
                      "reason": "고마진 포지셔닝 — 자사 제품이 시장 내 자리를 잡은 이후 마진율을 높여 이익 확대를 노립니다.",
-                     "formula": f"SGD {final_est:.2f} × 1.12 = SGD {round(final_est * 1.12, 2):.2f}"},
+                     "formula": f"PLN {final_est:.2f} × 1.12 = PLN {round(final_est * 1.12, 2):.2f}"},
                 ],
             }
 
         _p2_ai_task["analysis"] = analysis
         await _emit({
             "phase": "p2_pipeline",
-            "message": f"최종 분석 완료 — SGD {analysis.get('final_price_sgd', 0):.2f}",
+            "message": f"최종 분석 완료 — PLN {analysis.get('final_price_sgd', 0):.2f}",
             "level": "success",
         })
 
@@ -901,7 +1060,7 @@ async def _run_p2_ai_pipeline(report_path: str, market: str) -> None:
         _reports_dir_p2.mkdir(parents=True, exist_ok=True)
 
         _safe = _re2.sub(r"[^\w가-힣]", "_", extracted.get("product_name", "product"))[:30] or "product"
-        _pdf_name_p2 = f"sg_p2_{_safe}_{_ts_p2}.pdf"
+        _pdf_name_p2 = f"pl_p2_{_safe}_{_ts_p2}.pdf"
         _pdf_path_p2 = _reports_dir_p2 / _pdf_name_p2
 
         # AI 시나리오 필드명 정규화 (PDF generator는 label/price 사용)
@@ -1031,7 +1190,7 @@ async def p2_pipeline_result_ai() -> JSONResponse:
 @app.get("/api/products")
 async def products() -> list[dict[str, Any]]:
     from utils.db import fetch_kup_products
-    return fetch_kup_products("SG")
+    return fetch_kup_products("PL")
 
 
 # ── API 키 상태 (U1) ──────────────────────────────────────────────────────────
@@ -1052,32 +1211,17 @@ async def keys_status() -> dict[str, Any]:
 
 @app.get("/api/datasource/status")
 async def datasource_status() -> JSONResponse:
-    """Supabase 연결 상태, KUP 품목 수, HSA 컨텍스트 출처 반환."""
+    """Supabase 연결 상태와 폴란드 KUP 품목 수 반환."""
     try:
-        from utils.db import get_client, fetch_kup_products
-        kup_rows = fetch_kup_products("SG")
+        from utils.db import fetch_kup_products
+        kup_rows = fetch_kup_products("PL")
         kup_count = len(kup_rows)
-
-        # HSA 컨텍스트 테이블 점검
-        sb = get_client()
-        ctx_count = 0
-        context_source = "없음"
-        try:
-            ctx_rows = (
-                sb.table("sg_product_context")
-                .select("product_id", count="exact")
-                .execute()
-            )
-            ctx_count = ctx_rows.count or 0
-            context_source = f"sg_product_context {ctx_count}건" if ctx_count else "products 테이블 폴백"
-        except Exception:
-            context_source = "조회 실패"
 
         return JSONResponse({
             "supabase":       "ok",
             "kup_count":      kup_count,
-            "context_ok":     ctx_count > 0,
-            "context_source": context_source,
+            "context_ok":     True,
+            "context_source": "PL:kup_pipeline",
             "message":        f"KUP {kup_count}건 로드",
         })
     except Exception as exc:
@@ -1104,7 +1248,7 @@ async def status() -> dict[str, Any]:
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
     """Render 헬스체크용 경량 엔드포인트."""
-    return {"ok": True, "service": "sg-analysis-dashboard"}
+    return {"ok": True, "service": "pl-analysis-dashboard"}
 
 
 @app.get("/api/stream")
@@ -1137,29 +1281,27 @@ async def stream() -> StreamingResponse:
 _buyer_task: dict[str, Any] = {}
 
 _PROD_LABELS: dict[str, str] = {
-    "SG_sereterol_activair":      "Sereterol Activair (Fluticasone+Salmeterol)",
-    "SG_omethyl_omega3_2g":       "Omethyl Cutielet (Omega-3 에틸에스테르 2g)",
-    "SG_hydrine_hydroxyurea_500": "Hydrine (Hydroxyurea 500mg)",
-    "SG_gadvoa_gadobutrol_604":   "Gadvoa Inj. (Gadobutrol)",
-    "SG_rosumeg_combigel":        "Rosumeg Combigel (Rosuvastatin+Omega-3)",
-    "SG_atmeg_combigel":          "Atmeg Combigel (Atorvastatin+Omega-3)",
-    "SG_ciloduo_cilosta_rosuva":  "Ciloduo (Cilostazol+Rosuvastatin)",
-    "SG_gastiin_cr_mosapride":    "Gastiin CR (Mosapride citrate 15mg)",
+    "PL_cilostazol_cr_200":      "Cilostazol CR (Cilostazol 200mg SR)",
+    "PL_ciloduo_cilosta_rosuva": "Ciloduo (Cilostazol+Rosuvastatin)",
+    "PL_rosumeg_combigel":       "Rosumeg Combigel (Rosuvastatin+Omega-3)",
+    "PL_atmeg_combigel":         "Atmeg Combigel (Atorvastatin+Omega-3)",
+    "PL_gastiin_cr_mosapride":   "Gastiin CR (Mosapride citrate 15mg)",
+    "PL_omethyl_omega3_2g":      "Omethyl (Omega-3 ethyl esters 2g)",
 }
 
 
 class BuyerRunBody(BaseModel):
-    product_key:     str = "SG_sereterol_activair"
+    product_key:     str = "PL_cilostazol_cr_200"
     active_criteria: list[str] | None = None
-    target_country:  str = "Singapore"
-    target_region:   str = "Asia"
+    target_country:  str = "Poland"
+    target_region:   str = "Europe"
 
 
 async def _run_buyer_pipeline(
     product_key: str,
     active_criteria: list[str] | None = None,
-    target_country: str = "Singapore",
-    target_region: str = "Asia",
+    target_country: str = "Poland",
+    target_region: str = "Europe",
 ) -> None:
     global _buyer_task
 
@@ -1220,7 +1362,7 @@ async def _run_buyer_pipeline(
         _reports_dir.mkdir(parents=True, exist_ok=True)
 
         safe = _re_b.sub(r"[^\w가-힣]", "_", product_key)[:30]
-        pdf_name = f"sg_buyers_{safe}_{_ts}.pdf"
+        pdf_name = f"pl_buyers_{safe}_{_ts}.pdf"
         pdf_path = _reports_dir / pdf_name
 
         await asyncio.to_thread(build_buyer_pdf, ranked, product_label, pdf_path)
@@ -1302,7 +1444,11 @@ async def buyer_report_download(name: str | None = None) -> Any:
                 filename=target.name, content_disposition_type="attachment",
             )
     # 최신 buyers PDF
-    pdfs = sorted(reports_dir.glob("sg_buyers_*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True)
+    pdfs = sorted(
+        list(reports_dir.glob("pl_buyers_*.pdf")) + list(reports_dir.glob("sg_buyers_*.pdf")),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
     if not pdfs:
         raise HTTPException(404, "바이어 보고서 없음")
     return FileResponse(
@@ -1558,7 +1704,7 @@ async def _run_p1_v2(run_id: str, product_key: str, db_row: dict | None) -> None
     await _emit({"phase": "p1", "run_id": run_id, "message": "P1 분석 시작", "level": "info"})
     try:
         from datetime import datetime, timezone as _tz_p1
-        from analysis.sg_export_analyzer import analyze_product
+        from analysis.pl_export_analyzer import analyze_product
         from analysis.perplexity_references import fetch_references
         from analysis.report_p1 import generate_p1_pdf
 

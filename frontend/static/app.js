@@ -1,5 +1,5 @@
 /**
- * UPharma Export AI — 폴란드 의약품 시장 분석 · 인도네시아 파트너 매칭 대시보드 스크립트
+ * UPharma Export AI — 폴란드 대시보드 스크립트
  * ═══════════════════════════════════════════════════════════════
  *
  * 기능 목록:
@@ -26,7 +26,7 @@
  *   U4  PDF 카드 3가지 상태
  *   U6  재분석 버튼
  *   N1  탭 전환 (AU 프론트 기반)
- *   N2  환율 카드 (yfinance SGD/KRW)
+ *   N2  환율 카드 (yfinance PLN/KRW)
  *   N3  To-Do 리스트 (localStorage)
  *   N4  보고서 탭 자동 등록
  * ═══════════════════════════════════════════════════════════════
@@ -40,12 +40,12 @@
 
 /** product_id → INN 표시명 */
 const INN_MAP = {
-  PL_cilostazol_cr_200:        'Cilostazol CR 200mg',
-  PL_ciloduo_cilosta_rosuva:   'Cilostazol + Rosuvastatin',
-  PL_rosumeg_combigel:         'Rosuvastatin + Omega-3',
-  PL_atmeg_combigel:           'Atorvastatin + Omega-3',
-  PL_gastiin_cr_mosapride:     'Mosapride CR',
-  PL_omethyl_omega3_2g:        'Omega-3 EE 2g',
+  PL_cilostazol_cr_200:      'Cilostazol 200mg SR',
+  PL_ciloduo_cilosta_rosuva: 'Cilostazol + Rosuvastatin',
+  PL_rosumeg_combigel:       'Rosuvastatin + Omega-3',
+  PL_atmeg_combigel:         'Atorvastatin + Omega-3',
+  PL_gastiin_cr_mosapride:   'Mosapride CR',
+  PL_omethyl_omega3_2g:      'Omega-3 EE 2g',
 };
 
 /**
@@ -57,15 +57,23 @@ const STEP_ORDER = ['db_load', 'analyze', 'refs', 'report'];
 let _pollTimer  = null;   // 파이프라인 폴링 타이머
 let _currentKey = null;   // 현재 선택된 product_key
 
-// P2 3열 시나리오용 원본 데이터
-let _p2ScenarioRaw = { agg: 0, avg: 0, cons: 0, sgd_usd: 0, sgd_krw: 0 };
-
-// P2 컬럼별 커스텀 옵션 데이터
-let _p2ColData = {
-  agg:  { opts: [] },
-  avg:  { opts: [] },
-  cons: { opts: [] },
+// P2 3열 시나리오용 원본 데이터 (시장별)
+let _p2ScenarioRawByMarket = {
+  public:  { agg: 0, avg: 0, cons: 0, sgd_usd: 0, sgd_krw: 0 },
+  private: { agg: 0, avg: 0, cons: 0, sgd_usd: 0, sgd_krw: 0 },
 };
+let _p2ScenarioRaw = _p2ScenarioRawByMarket['public'];
+
+// P2 컬럼별 커스텀 옵션 데이터 (시장별)
+let _p2ColDataByMarket = {
+  public:  { agg: { opts: [] }, avg: { opts: [] }, cons: { opts: [] } },
+  private: { agg: { opts: [] }, avg: { opts: [] }, cons: { opts: [] } },
+};
+let _p2ColData = _p2ColDataByMarket['public'];
+
+// 시장별 AI 결과 캐시
+let _p2PublicResult  = null;
+let _p2PrivateResult = null;
 
 /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
    §2. 탭 전환 (N1)
@@ -98,23 +106,61 @@ function toggleProcess(id) {
   if (arrow) arrow.classList.toggle('closed', !_processOpen[id]);
 }
 
+/* 신약 직접 분석 폼 토글 */
+function toggleCustomForm() {
+  const wrap = document.getElementById('custom-form-wrap');
+  const btn  = document.getElementById('btn-custom-toggle');
+  if (!wrap) return;
+  const open = wrap.style.display === 'none';
+  wrap.style.display = open ? '' : 'none';
+  if (btn) btn.textContent = (open ? '▾' : '▸') + ' 신약 직접 분석';
+}
+
+/* 1공정 간단 로딩 표시 */
+function _showP1Loading() {
+  const el = document.getElementById('p1-loading-state');
+  if (el) el.style.display = 'flex';
+}
+function _hideP1Loading() {
+  const el = document.getElementById('p1-loading-state');
+  if (el) el.style.display = 'none';
+}
+function _showCustomLoading() {
+  const el = document.getElementById('custom-loading-state');
+  if (el) el.style.display = 'flex';
+}
+function _hideCustomLoading() {
+  const el = document.getElementById('custom-loading-state');
+  if (el) el.style.display = 'none';
+}
+function _showP2Loading() {
+  const el = document.getElementById('p2-loading-state');
+  if (el) el.style.display = 'flex';
+}
+function _hideP2Loading() {
+  const el = document.getElementById('p2-loading-state');
+  if (el) el.style.display = 'none';
+}
+
 /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
    §2-c. 거시 지표 로드 — GET /api/macro
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
 
 async function loadMacro() {
   try {
-    const res  = await fetch('/api/uy/macro');
+    const res  = await fetch('/api/macro');
     const data = await res.json();
-    _setMacro('macro-gdp',    `$${(data.gdp_per_capita_usd || 20045).toLocaleString()}`, 'macro-gdp-src',    data.source?.gdp    || 'IMF WEO 2024');
-    _setMacro('macro-pop',    `${data.population_m || 3.6}M명`,                          'macro-pop-src',    data.source?.population || 'UN WPP 2024');
-    _setMacro('macro-pharma', `$${data.pharma_market_usd_m || 850}M`,                   'macro-pharma-src', data.source?.pharma_market || 'IQVIA 2024');
-    _setMacro('macro-growth', `${data.real_growth_pct || 3.2}%`,                        'macro-growth-src', data.source?.growth || 'IMF 2024');
+
+    _setMacro('macro-gdp',        data.gdp_per_capita      || '$23,563',  'macro-gdp-src',    (data.gdp_source      || 'IMF').replace(/^\d{4}\s*·\s*/, ''));
+    _setMacro('macro-pop',        data.population          || '3,757만 명','macro-pop-src',    (data.pop_source      || 'GUS').replace(/^\d{4}\s*·\s*/, ''));
+    _setMacro('macro-pharma',     data.pharma_market       || '$10.5B',   'macro-pharma-src', (data.pharma_source   || 'IQVIA').replace(/^\d{4}\s*·\s*/, ''));
+    _setMacro('macro-growth',     data.real_growth         || '3.0%',     'macro-growth-src', (data.growth_source   || 'IMF').replace(/^\d{4}\s*·\s*/, ''));
   } catch (_) {
-    _setMacro('macro-gdp',    '$20,045', 'macro-gdp-src',    'IMF WEO 2024');
-    _setMacro('macro-pop',    '3.6M명',  'macro-pop-src',    'UN WPP 2024');
-    _setMacro('macro-pharma', '$850M',   'macro-pharma-src', 'IQVIA 2024');
-    _setMacro('macro-growth', '3.2%',    'macro-growth-src', 'IMF 2024');
+    // 폴백: 정적 데이터 표시
+    _setMacro('macro-gdp',    '$23,563',   'macro-gdp-src',    'IMF');
+    _setMacro('macro-pop',    '3,757만 명', 'macro-pop-src',    'GUS');
+    _setMacro('macro-pharma', '$10.5B',    'macro-pharma-src', 'IQVIA');
+    _setMacro('macro-growth', '3.0%',      'macro-growth-src', 'IMF');
   }
 }
 
@@ -154,9 +200,10 @@ async function loadExchange() {
     // 서브 그리드 (USD/KRW + PLN 연관 환율)
     const subEl = document.getElementById('exchange-sub');
     if (subEl) {
-      const fmtUsd    = (data.usd_krw || 1393).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const fmtUsd = data.usd_krw.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       const fmtPlnUsd = Number(data.pln_usd || 0.244).toFixed(4);
       const fmtEurPln = Number(data.eur_pln || 4.25).toFixed(4);
+      const fmtUsdPln = Number(data.usd_pln || (1 / (data.pln_usd || 0.244))).toFixed(4);
       subEl.innerHTML = `
         <div class="irow" style="margin:0">
           <div style="font-size:10.5px;color:var(--muted);margin-bottom:3px;">USD / KRW</div>
@@ -169,6 +216,10 @@ async function loadExchange() {
         <div class="irow" style="margin:0">
           <div style="font-size:10.5px;color:var(--muted);margin-bottom:3px;">EUR / PLN</div>
           <div style="font-size:15px;font-weight:900;color:var(--navy);">${fmtEurPln}</div>
+        </div>
+        <div class="irow" style="margin:0">
+          <div style="font-size:10.5px;color:var(--muted);margin-bottom:3px;">USD / PLN</div>
+          <div style="font-size:15px;font-weight:900;color:var(--navy);">${fmtUsdPln}</div>
         </div>
       `;
     }
@@ -194,7 +245,7 @@ async function loadExchange() {
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
 
 const TODO_FIXED_IDS = ['p1', 'rep', 'p2', 'p3'];
-const TODO_LS_KEY    = 'sg_upharma_todos_v1';
+const TODO_LS_KEY    = 'pl_upharma_todos_v1';
 let _lastTodoAddAt   = 0;
 
 /** localStorage에서 todo 상태 읽기 */
@@ -320,7 +371,7 @@ function _renderCustomTodos(state) {
    §5. 보고서 탭 관리 (N4)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
 
-const REPORTS_LS_KEY = 'sg_upharma_reports_v1';
+const REPORTS_LS_KEY = 'pl_upharma_reports_v1';
 
 function _loadReports() {
   try   { return JSON.parse(localStorage.getItem(REPORTS_LS_KEY) || '[]'); }
@@ -328,24 +379,27 @@ function _loadReports() {
 }
 
 /**
- * 시장조사 완료 후 renderResult()가 호출 → 보고서 탭에 항목 추가.
+ * 보고서 탭에 항목 추가.
  * @param {object|null} result  분석 결과
  * @param {string|null} pdfName PDF 파일명
+ * @param {string} reportType   'p1' | 'p2' | 'p3'
  */
-function _addReportEntry(result, pdfName) {
+function _addReportEntry(result, pdfName, reportType) {
   const reports = _loadReports();
+  const rType = reportType || 'p1';
   const productName = result ? (result.trade_name || result.product_id || '알 수 없음') : '알 수 없음';
+  const titleMap = { p1: `시장조사 보고서 - ${productName}`, p2: `수출가격 전략 - ${productName}`, p3: `바이어 발굴 보고서 - ${productName}`, final: `최종 보고서 - ${productName}` };
   const entry   = {
     id:        Date.now(),
     product:   productName,
-    stage_label: '시장조사',
-    report_title: `시장조사 보고서 - ${productName}`,
-    inn:       result ? (INN_MAP[result.product_id] || result.inn || '') : '',
-    verdict:   result ? (result.verdict || '—') : '—',
-    price_hint: result ? String(result.price_positioning_pbs || '').trim() : '',
-    pbs_sgd_hint: result ? (result.pbs_dpmq_sgd_hint ?? null) : null,
-    basis_trade: result ? String(result.basis_trade || '').trim() : '',
-    risks_conditions: result ? String(result.risks_conditions || '').trim() : '',
+    report_type: rType,
+    report_title: titleMap[rType] || `보고서 - ${productName}`,
+    inn:       rType === 'p1' ? (result ? (INN_MAP[result.product_id] || result.inn || '') : '') : '',
+    verdict:   rType === 'p1' ? (result ? (result.verdict || '—') : '—') : '—',
+    price_hint: rType === 'p1' ? (result ? String(result.price_positioning_pbs || '').trim() : '') : '',
+    pbs_sgd_hint: rType === 'p1' ? (result ? (result.pbs_dpmq_sgd_hint ?? null) : null) : null,
+    basis_trade: rType === 'p1' ? (result ? String(result.basis_trade || '').trim() : '') : '',
+    risks_conditions: rType === 'p1' ? (result ? String(result.risks_conditions || '').trim() : '') : '',
     timestamp: new Date().toLocaleString('ko-KR', {
       month: '2-digit', day: '2-digit',
       hour: '2-digit', minute: '2-digit',
@@ -358,6 +412,7 @@ function _addReportEntry(result, pdfName) {
   localStorage.setItem(REPORTS_LS_KEY, JSON.stringify(reports.slice(0, 30)));
   renderReportTab();
   _syncP2ReportsOptions();
+  _syncP3ReportOptions();
 }
 
 function clearAllReports() {
@@ -383,7 +438,7 @@ function renderReportTab() {
     container.innerHTML = `
       <div class="rep-empty">
         아직 생성된 보고서가 없습니다.<br>
-        시장조사를 실행하면 여기에 자동으로 등록됩니다.
+        만들어진 보고서는 자동으로 등록됩니다.
       </div>`;
     return;
   }
@@ -396,9 +451,21 @@ function renderReportTab() {
     const innSpan = r.inn
       ? ` <span style="font-weight:400;color:var(--muted);font-size:12px;">· ${_escHtml(r.inn)}</span>`
       : '';
+    const downloadUrl = r.report_type === 'p3'
+      ? `/api/buyers/report/download${r.pdf_name ? `?name=${encodeURIComponent(r.pdf_name)}` : ''}`
+      : r.report_type === 'final'
+      ? '/api/report/combined'
+      : `/api/report/download${r.pdf_name ? `?name=${encodeURIComponent(r.pdf_name)}` : ''}`;
+    const typeBadge = r.report_type === 'p2'
+      ? ' <span style="font-size:10px;color:var(--orange);font-weight:600;">[가격]</span>'
+      : r.report_type === 'p3'
+      ? ' <span style="font-size:10px;color:var(--navy);font-weight:600;">[바이어]</span>'
+      : r.report_type === 'final'
+      ? ' <span style="font-size:10px;color:#5a3ea8;font-weight:600;">[최종]</span>'
+      : '';
     const dlBtn = r.hasPdf
       ? `<a class="btn-download"
-            href="/api/report/download${r.pdf_name ? `?name=${encodeURIComponent(r.pdf_name)}` : ''}"
+            href="${downloadUrl}"
             target="_blank"
             style="padding:7px 14px;font-size:12px;flex-shrink:0;">📄 PDF</a>`
       : '';
@@ -407,7 +474,7 @@ function renderReportTab() {
     return `
       <div class="rep-item">
         <div class="rep-item-info">
-          <div class="rep-item-product">${_escHtml(r.report_title || r.product)}${innSpan}</div>
+          <div class="rep-item-product">${_escHtml(r.report_title || r.product)}${typeBadge}${innSpan}</div>
           <div class="rep-item-meta">${_escHtml(r.timestamp)}</div>
         </div>
         <div class="rep-item-verdict">
@@ -439,14 +506,14 @@ let _p2ManualCalculated = false;
 function _makeP2Defaults() {
   return {
     public: [
-      { key: 'base_price', label: '기준 입찰가', value: 0, type: 'abs_input', unit: 'SGD', step: 0.5, min: 0, max: 99999, enabled: true, fixed: false, expanded: false, hint: '경쟁사 입찰가 또는 목표 기준가', rationale: '공공 채널은 입찰 경쟁이 강해 기준가 설정이 핵심입니다.' },
-      { key: 'exchange', label: '환율 (USD→SGD)', value: 1.0, type: 'abs_input', unit: 'rate', step: 0.0001, min: 0.0001, max: 99, enabled: true, fixed: false, expanded: false, hint: 'USD 입력 시 적용, SGD면 1.0 유지', rationale: '실시간 환율을 반영해 환차 리스크를 줄입니다.' },
+      { key: 'base_price', label: '기준 입찰가', value: 0, type: 'abs_input', unit: 'PLN', step: 0.5, min: 0, max: 99999, enabled: true, fixed: false, expanded: false, hint: '경쟁사 입찰가 또는 목표 기준가', rationale: '공공 채널은 입찰 경쟁이 강해 기준가 설정이 핵심입니다.' },
+      { key: 'exchange', label: '환율 (USD→PLN)', value: 1.0, type: 'abs_input', unit: 'rate', step: 0.0001, min: 0.0001, max: 99, enabled: true, fixed: false, expanded: false, hint: 'USD 입력 시 적용, PLN이면 1.0 유지', rationale: '실시간 환율을 반영해 환차 리스크를 줄입니다.' },
       { key: 'pub_ratio', label: '공공 수출가 산출 비율', value: 30, type: 'pct_mult', unit: '%', step: 1, min: 0, max: 99999, enabled: true, fixed: false, expanded: false, hint: '기준가 대비 최종 반영 비율', rationale: '입찰·유통·파트너 마진을 반영한 목표 비율입니다.' },
     ],
     private: [
-      { key: 'base_het', label: '민간 기준가 (HET/HNA)', value: 0, type: 'abs_input', unit: 'SGD', step: 0.5, min: 0, max: 99999, enabled: true, fixed: false, expanded: false, hint: '소매/입고 기준 가격', rationale: '민간 시장은 소매 가격 구조 역산이 중요합니다.' },
-      { key: 'exchange', label: '환율 (USD→SGD)', value: 1.0, type: 'abs_input', unit: 'rate', step: 0.0001, min: 0.0001, max: 99, enabled: true, fixed: false, expanded: false, hint: 'USD 입력 시 적용', rationale: '실시간 환율 반영으로 가격 정합성을 유지합니다.' },
-      { key: 'gst', label: 'GST 공제 (÷1.09)', value: 9, type: 'gst_fixed', unit: '%', step: 0, min: 9, max: 9, enabled: true, fixed: true, expanded: false, hint: '싱가포르 GST 9% 고정', rationale: '민간 소비자 가격에서 세금을 분리합니다.' },
+      { key: 'base_het', label: '민간 기준가', value: 0, type: 'abs_input', unit: 'PLN', step: 0.5, min: 0, max: 99999, enabled: true, fixed: false, expanded: false, hint: '소매/입고 기준 가격', rationale: '민간 시장은 소매 가격 구조 역산이 중요합니다.' },
+      { key: 'exchange', label: '환율 (USD→PLN)', value: 1.0, type: 'abs_input', unit: 'rate', step: 0.0001, min: 0.0001, max: 99, enabled: true, fixed: false, expanded: false, hint: 'USD 입력 시 적용', rationale: '실시간 환율 반영으로 가격 정합성을 유지합니다.' },
+      { key: 'gst', label: 'VAT 공제 (÷1.08)', value: 8, type: 'gst_fixed', unit: '%', step: 0, min: 8, max: 8, enabled: true, fixed: true, expanded: false, hint: '폴란드 의약품 VAT 8% 기준', rationale: '민간 소비자 가격에서 세금을 분리합니다.' },
       { key: 'retail', label: '소매 마진율', value: 40, type: 'pct_deduct', unit: '%', step: 1, min: 0, max: 99999, enabled: true, fixed: false, expanded: false, hint: '체인/약국 마진 차감', rationale: '채널별 마진 차이를 반영합니다.' },
       { key: 'partner', label: '파트너사 마진', value: 20, type: 'pct_deduct', unit: '%', step: 1, min: 0, max: 99999, enabled: true, fixed: false, expanded: false, hint: '현지 파트너 수수료', rationale: '현지 영업·등록 비용을 포함합니다.' },
       { key: 'distribution', label: '유통 마진', value: 15, type: 'pct_deduct', unit: '%', step: 1, min: 0, max: 99999, enabled: true, fixed: false, expanded: false, hint: '물류/도매 비용', rationale: '유통 구조별 고정비를 반영합니다.' },
@@ -488,6 +555,8 @@ function switchP2Tab(tab) {
 
 function setP2AiSeg(seg) {
   _p2AiSeg = seg === 'private' ? 'private' : 'public';
+  _p2ColData = _p2ColDataByMarket[_p2AiSeg];
+  _p2ScenarioRaw = _p2ScenarioRawByMarket[_p2AiSeg];
   document.getElementById('p2-ai-seg-public')?.classList.toggle('on', _p2AiSeg === 'public');
   document.getElementById('p2-ai-seg-private')?.classList.toggle('on', _p2AiSeg === 'private');
   const desc = document.getElementById('p2-ai-seg-desc');
@@ -496,6 +565,8 @@ function setP2AiSeg(seg) {
       ? '공공 시장: ALPS 조달청 채널 · 27개 공공기관 통합구매 기준'
       : '민간 시장: 병원·약국·체인 채널 중심 유통 구조 기준';
   }
+  const cached = _p2AiSeg === 'public' ? _p2PublicResult : _p2PrivateResult;
+  if (cached) _applyP2ResultToCards(cached, _p2AiSeg);
 }
 
 async function handleP2FileSelect(inputEl) {
@@ -618,155 +689,256 @@ async function runP2AiPipeline() {
     return;
   }
 
-  if (_p2AiPollTimer) clearInterval(_p2AiPollTimer);
   _resetP2AiResultView();
   _resetP2Progress();
-  _setP2Progress('extract', 'running');
+  _showP2Loading();
+  _p2PublicResult  = null;
+  _p2PrivateResult = null;
 
   if (runBtn) runBtn.disabled = true;
   if (runIcon) runIcon.textContent = '⏳';
 
   try {
-    const res = await fetch('/api/p2/pipeline', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ report_filename: reportFilename, market: _p2AiSeg }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-    _p2AiPollTimer = setInterval(_pollP2AiPipeline, 1800);
+    const loadingLabel = document.getElementById('p2-loading-label');
+
+    if (loadingLabel) loadingLabel.textContent = '공공 시장 분석 중…';
+    const pubResult = await _runP2MarketPipeline(reportFilename, 'public');
+    _p2PublicResult = pubResult;
+
+    if (loadingLabel) loadingLabel.textContent = '민간 시장 분석 중…';
+    const privResult = await _runP2MarketPipeline(reportFilename, 'private');
+    _p2PrivateResult = privResult;
+
+    _hideP2Loading();
+    _resetP2Progress();
+
+    // 두 시장 카드 데이터 초기화 (현재 선택된 시장부터)
+    _applyP2ResultToCards(pubResult, 'public');
+    _applyP2ResultToCards(privResult, 'private');
+
+    // 현재 선택된 시장을 화면에 적용
+    _p2ColData = _p2ColDataByMarket[_p2AiSeg];
+    _p2ScenarioRaw = _p2ScenarioRawByMarket[_p2AiSeg];
+    _applyP2ResultToCards(_p2AiSeg === 'public' ? pubResult : privResult, _p2AiSeg);
+
+    // 보고서 탭 등록 (공공 시장 결과 기준)
+    const extracted = pubResult?.extracted || {};
+    if (pubResult?.pdf) {
+      _addReportEntry(
+        { trade_name: extracted.product_name || '수출가격 전략', inn: null, verdict: '—' },
+        pubResult.pdf, 'p2'
+      );
+    }
   } catch (err) {
     _setP2Progress('extract', 'error');
     _showP2AiError(`실행 실패: ${err.message}`);
+    _hideP2Loading();
+  } finally {
     if (runBtn) runBtn.disabled = false;
     if (runIcon) runIcon.textContent = '▶';
   }
 }
 
-async function _pollP2AiPipeline() {
-  try {
-    const res = await fetch('/api/p2/pipeline/status');
-    const data = await res.json();
-    if (data.status === 'idle') return;
+async function _runP2MarketPipeline(reportFilename, market) {
+  const res = await fetch('/api/p2/pipeline', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ report_filename: reportFilename, market }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
 
-    // 서버 step → 프론트 진행 단계 매핑
-    const stepMap = {
-      extract:     () => _setP2Progress('extract',     'running'),
-      ai_extract:  () => { _setP2Progress('extract', 'done'); _setP2Progress('ai_extract', 'running'); },
-      exchange:    () => { _setP2Progress('ai_extract', 'done'); _setP2Progress('ai_analysis', 'running'); },
-      ai_analysis: () => { _setP2Progress('ai_extract', 'done'); _setP2Progress('ai_analysis', 'running'); },
-      report:      () => { _setP2Progress('ai_analysis', 'done'); _setP2Progress('report', 'running'); },
-    };
-    if (stepMap[data.step]) stepMap[data.step]();
-
-    if (data.status === 'done') {
-      clearInterval(_p2AiPollTimer);
-      _p2AiPollTimer = null;
-      for (const s of P2_STEP_ORDER) _setP2Progress(s, 'done');
-      const rr = await fetch('/api/p2/pipeline/result');
-      const result = await rr.json();
-      _renderP2AiResult(result);
-      document.getElementById('btn-p2-ai-run')?.removeAttribute('disabled');
-      const runIcon = document.getElementById('p2-ai-run-icon');
-      if (runIcon) runIcon.textContent = '▶';
-    } else if (data.status === 'error') {
-      clearInterval(_p2AiPollTimer);
-      _p2AiPollTimer = null;
-      const errStep = P2_STEP_ORDER.includes(data.step) ? data.step : 'extract';
-      _setP2Progress(errStep, 'error');
-      _showP2AiError(`오류: ${data.step_label || '파이프라인 실패'}`);
-      document.getElementById('btn-p2-ai-run')?.removeAttribute('disabled');
-      const runIcon = document.getElementById('p2-ai-run-icon');
-      if (runIcon) runIcon.textContent = '▶';
-    }
-  } catch (_err) {
-    // polling retry
-  }
+  return new Promise((resolve, reject) => {
+    const timer = setInterval(async () => {
+      try {
+        const sr = await fetch('/api/p2/pipeline/status');
+        const sd = await sr.json();
+        if (sd.status === 'idle') return;
+        if (sd.status === 'done') {
+          clearInterval(timer);
+          const rr = await fetch('/api/p2/pipeline/result');
+          resolve(await rr.json());
+        } else if (sd.status === 'error') {
+          clearInterval(timer);
+          reject(new Error(sd.step_label || '파이프라인 실패'));
+        }
+      } catch (_e) {}
+    }, 1800);
+  });
 }
 
 /* P2 3열 카드: 역산 섹션 토글 */
-function toggleP2ColDetail(col) {
-  const detail = document.getElementById('p2cd-' + col);
-  const btn    = detail?.previousElementSibling?.querySelector('.p2-col-expand-btn');
-  if (!detail) return;
-  const open = detail.style.display === 'none';
-  detail.style.display = open ? '' : 'none';
-  if (btn) btn.textContent = (open ? '▾' : '▸') + ' 단계별 역산 보기';
+/* P2 단일 편집 모달 */
+let _p2EditCol = null;
+
+function openP2EditModal(col) {
+  _p2EditCol = col;
+  const labels = { agg: '저가 진입', avg: '기준가', cons: '프리미엄' };
+  const marketLabel = _p2AiSeg === 'public' ? '[공공 시장]' : '[민간 시장]';
+  const titleEl = document.getElementById('p2em-title');
+  if (titleEl) titleEl.textContent = `${labels[col] || col} — 역산 · 옵션 편집  ${marketLabel}`;
+
+  // 보고서 PLN 참조 표시
+  const sgdVal  = parseFloat(document.getElementById('p2ci-base-' + col)?.value || 0);
+  const sgdUsd  = _p2ScenarioRaw.sgd_usd || 0;
+  const refSgdEl = document.getElementById('p2em-ref-sgd');
+  const refUsdEl = document.getElementById('p2em-ref-usd');
+  if (refSgdEl) refSgdEl.textContent = sgdVal > 0 ? sgdVal.toFixed(2) : '—';
+  if (refUsdEl) refUsdEl.textContent = (sgdVal > 0 && sgdUsd > 0) ? (sgdVal / sgdUsd).toFixed(2) : '—';
+
+  // 기준가 USD로 초기화
+  const initUsd = (sgdVal > 0 && sgdUsd > 0) ? (sgdVal / sgdUsd).toFixed(2) : sgdVal.toFixed(2);
+  document.getElementById('p2em-base').value = initUsd;
+
+  // opts가 없으면 시장별 기본값으로 초기화 (fallback)
+  _p2ColData = _p2ColDataByMarket[_p2AiSeg];
+  if (!_p2ColData[col] || !_p2ColData[col].opts.length) {
+    const feeDefault     = { agg: 3.0, avg: 5.0, cons: 10.0 }[col] ?? 5.0;
+    const freightDefault = { agg: 0.85, avg: 1.0, cons: 1.20 }[col] ?? 1.0;
+    const isPublic = _p2AiSeg === 'public';
+    _p2ColData[col] = isPublic
+      ? { opts: [
+          { id: 'fee',          name: '에이전트 수수료',    type: 'pct_deduct', value: feeDefault },
+          { id: 'freight',      name: '운임 배수',          type: 'multiply',   value: freightDefault },
+          { id: 'procurement',  name: '조달청 입찰 수수료', type: 'pct_deduct', value: 3.0 },
+          { id: 'gpo_discount', name: 'GPO 물량 할인율',   type: 'pct_deduct', value: 2.0 },
+        ]}
+      : { opts: [
+          { id: 'fee',               name: '에이전트 수수료',    type: 'pct_deduct', value: feeDefault },
+          { id: 'freight',           name: '운임 배수',          type: 'multiply',   value: freightDefault },
+          { id: 'pharmacy_margin',   name: '병원·약국 유통 마진', type: 'pct_deduct', value: 15.0 },
+          { id: 'distributor_markup',name: '유통사 마크업',      type: 'pct_add',    value: 8.0 },
+        ]};
+  }
+
+  _renderP2ModalOpts();
+  document.getElementById('p2-edit-overlay').style.display = '';
+  document.body.style.overflow = 'hidden';
 }
 
-/* P2 3열 카드: 기준가/수수료/운임/커스텀옵션 변경 시 가격 재계산 */
-function recalcP2Col(col) {
-  const base    = parseFloat(document.getElementById('p2ci-base-' + col)?.value || 0);
-  const fee     = parseFloat(document.getElementById('p2ci-fee-' + col)?.value || 0);
-  const freight = parseFloat(document.getElementById('p2ci-freight-' + col)?.value || 1);
+function closeP2EditModal(e) {
+  if (e && e.target !== document.getElementById('p2-edit-overlay')) return;
+  document.getElementById('p2-edit-overlay').style.display = 'none';
+  document.body.style.overflow = '';
+  _p2EditCol = null;
+}
 
-  let price = base * (1 - fee / 100) * freight;
+function recalcP2ColModal() {
+  if (!_p2EditCol) return;
+  const usdVal = parseFloat(document.getElementById('p2em-base').value || 0);
+  const sgdUsd = _p2ScenarioRaw.sgd_usd || 0;
+  const baseEl = document.getElementById('p2ci-base-' + _p2EditCol);
+  if (baseEl) baseEl.value = (sgdUsd > 0 ? usdVal * sgdUsd : usdVal).toFixed(4);
+  recalcP2Col(_p2EditCol);
+  _updateP2ModalResult();
+}
 
+function _updateP2ModalResult() {
+  const col = _p2EditCol;
+  if (!col) return;
+  const base   = parseFloat(document.getElementById('p2ci-base-' + col)?.value || 0);
+  const sgdUsd = _p2ScenarioRaw.sgd_usd || 0;
+  const sgdKrw = _p2ScenarioRaw.sgd_krw || 0;
+  let priceSgd = base;
   const opts = _p2ColData[col]?.opts || [];
   for (const opt of opts) {
-    if (opt.type === 'pct_add')   price *= (1 + opt.value / 100);
-    else if (opt.type === 'pct_deduct') price *= (1 - opt.value / 100);
-    else if (opt.type === 'abs_add')    price += opt.value;
+    const v = opt.value ?? 0;
+    if      (opt.type === 'pct_add')    priceSgd *= (1 + v / 100);
+    else if (opt.type === 'pct_deduct') priceSgd *= (1 - v / 100);
+    else if (opt.type === 'multiply')   priceSgd *= v;
+    else if (opt.type === 'divide')     { if (v !== 0) priceSgd /= v; }
+    else if (opt.type === 'abs_add')    priceSgd += v;
+    else if (opt.type === 'abs_deduct') priceSgd -= v;
+    else if (opt.type === 'usd_add')    priceSgd += sgdUsd > 0 ? v / sgdUsd : 0;
+    else if (opt.type === 'usd_deduct') priceSgd -= sgdUsd > 0 ? v / sgdUsd : 0;
   }
-  price = Math.max(0, price);
-
-  const usd = _p2ScenarioRaw.sgd_usd > 0 ? (price / _p2ScenarioRaw.sgd_usd).toFixed(2) : '—';
-  const krw = _p2ScenarioRaw.sgd_krw > 0 ? Math.round(price * _p2ScenarioRaw.sgd_krw).toLocaleString('ko-KR') : '—';
-
-  const priceEl = document.getElementById('p2c-price-' + col);
-  const subEl   = document.getElementById('p2c-sub-' + col);
-  if (priceEl) priceEl.textContent = price.toFixed(2);
-  if (subEl)   subEl.textContent   = `${usd} USD · ${krw} KRW`;
+  priceSgd = Math.max(0, priceSgd);
+  const usdVal = sgdUsd > 0 ? priceSgd / sgdUsd : 0;
+  const krw    = sgdKrw > 0 ? Math.round(priceSgd * sgdKrw).toLocaleString('ko-KR') : '—';
+  const resultEl = document.getElementById('p2em-result');
+  if (resultEl) resultEl.textContent = usdVal > 0
+    ? `${usdVal.toFixed(2)} USD · ${priceSgd.toFixed(2)} PLN`
+    : '—';
 }
 
-/* P2 컬럼 커스텀 옵션 렌더링 */
-function renderP2ColOptions(col, showAddForm) {
-  const container = document.getElementById('p2co-' + col);
+const _P2_TYPE_LABEL = {
+  pct_add: '% 가산', pct_deduct: '% 차감',
+  multiply: '× 배수', divide: '÷ 나누기',
+  abs_add: 'PLN 가산', abs_deduct: 'PLN 차감',
+  usd_add: 'USD 가산', usd_deduct: 'USD 차감',
+};
+
+function _renderP2ModalOpts() {
+  const col = _p2EditCol;
+  if (!col) return;
+  const container = document.getElementById('p2em-opts');
   if (!container) return;
   const opts = (_p2ColData[col] || { opts: [] }).opts;
 
-  const typeLabel = { pct_add: '% 가산', pct_deduct: '% 차감', abs_add: 'SGD 가산' };
-
-  let html = opts.map(opt => `
+  container.innerHTML = opts.map(opt => `
     <div class="p2c-opt-row">
       <span class="p2c-opt-name">${_escHtml(opt.name)}</span>
-      <span class="p2c-opt-type-label">${typeLabel[opt.type] || opt.type}</span>
+      <span class="p2c-opt-type-label">${_P2_TYPE_LABEL[opt.type] || opt.type}</span>
       <input class="p2c-opt-val" type="number" value="${opt.value}" step="0.1" min="0"
         onchange="updateP2ColOption('${col}','${_escHtml(opt.id)}',this.value)">
       <button class="p2c-opt-del" onclick="removeP2ColOption('${col}','${_escHtml(opt.id)}')">×</button>
     </div>`).join('');
 
-  if (showAddForm) {
-    html += `
-      <div class="p2c-opt-row p2c-add-row">
-        <input class="p2c-opt-name-input" type="text" placeholder="옵션명" id="p2c-newname-${col}" maxlength="20">
-        <select class="p2c-opt-type-select" id="p2c-newtype-${col}">
-          <option value="pct_deduct">% 차감</option>
-          <option value="pct_add">% 가산</option>
-          <option value="abs_add">SGD 가산</option>
-        </select>
-        <input class="p2c-opt-val" type="number" placeholder="값" id="p2c-newval-${col}" step="0.1" min="0">
-        <button class="p2c-confirm-btn" onclick="confirmP2ColOption('${col}')">✓</button>
-      </div>`;
-  }
-
-  container.innerHTML = html;
+  _updateP2ModalResult();
 }
 
-/* 옵션 추가 (버튼 클릭) */
-function addP2ColOption(col) {
-  renderP2ColOptions(col, true);
-}
-
-/* 입력 확정 */
-function confirmP2ColOption(col) {
-  const name = (document.getElementById('p2c-newname-' + col)?.value || '').trim();
-  const type = document.getElementById('p2c-newtype-' + col)?.value || 'pct_deduct';
-  const val  = parseFloat(document.getElementById('p2c-newval-' + col)?.value || '0');
-  if (!name || Number.isNaN(val) || val < 0) return;
+function confirmP2ModalOption() {
+  const col = _p2EditCol;
+  if (!col) return;
+  const nameEl = document.getElementById('p2em-newname');
+  const name = (nameEl?.value || '').trim();
+  const type = document.getElementById('p2em-newtype')?.value || 'pct_deduct';
+  const val  = parseFloat(document.getElementById('p2em-newval')?.value || '0');
+  if (!name || Number.isNaN(val)) return;
   _p2ColData[col] = _p2ColData[col] || { opts: [] };
   _p2ColData[col].opts.push({ id: 'o' + Date.now(), name, type, value: val });
-  renderP2ColOptions(col, false);
+  // 입력창 초기화 (폼은 항상 표시 유지)
+  if (nameEl) nameEl.value = '';
+  const valEl = document.getElementById('p2em-newval');
+  if (valEl) valEl.value = '';
+  _renderP2ModalOpts();
+  recalcP2Col(col);
+}
+
+/* P2 3열 카드: 기준가 + opts 배열 기반 재계산 */
+function recalcP2Col(col) {
+  const base   = parseFloat(document.getElementById('p2ci-base-' + col)?.value || 0);
+  const sgdUsd = _p2ScenarioRaw.sgd_usd || 0;
+  const sgdKrw = _p2ScenarioRaw.sgd_krw || 0;
+
+  let priceSgd = base;
+
+  const opts = _p2ColData[col]?.opts || [];
+  for (const opt of opts) {
+    const v = opt.value ?? 0;
+    if      (opt.type === 'pct_add')    priceSgd *= (1 + v / 100);
+    else if (opt.type === 'pct_deduct') priceSgd *= (1 - v / 100);
+    else if (opt.type === 'multiply')   priceSgd *= v;
+    else if (opt.type === 'divide')     { if (v !== 0) priceSgd /= v; }
+    else if (opt.type === 'abs_add')    priceSgd += v;
+    else if (opt.type === 'abs_deduct') priceSgd -= v;
+    else if (opt.type === 'usd_add')    priceSgd += sgdUsd > 0 ? v / sgdUsd : 0;
+    else if (opt.type === 'usd_deduct') priceSgd -= sgdUsd > 0 ? v / sgdUsd : 0;
+  }
+  priceSgd = Math.max(0, priceSgd);
+
+  const usdVal = sgdUsd > 0 ? priceSgd / sgdUsd : 0;
+  const krw    = sgdKrw > 0 ? Math.round(priceSgd * sgdKrw).toLocaleString('ko-KR') : '—';
+
+  const priceEl = document.getElementById('p2c-price-' + col);
+  const subEl   = document.getElementById('p2c-sub-' + col);
+  if (priceEl) priceEl.textContent = usdVal > 0 ? usdVal.toFixed(2) : '—';
+  if (subEl)   subEl.textContent   = `${priceSgd.toFixed(2)} PLN`;
+}
+
+/* renderP2ColOptions — 모달 전용 _renderP2ModalOpts로 통합됨 (호환용 stub) */
+function renderP2ColOptions(col) {
+  if (_p2EditCol === col) _renderP2ModalOpts();
   recalcP2Col(col);
 }
 
@@ -774,7 +946,7 @@ function confirmP2ColOption(col) {
 function removeP2ColOption(col, optId) {
   if (!_p2ColData[col]) return;
   _p2ColData[col].opts = _p2ColData[col].opts.filter(o => o.id !== optId);
-  renderP2ColOptions(col, false);
+  if (_p2EditCol === col) _renderP2ModalOpts();
   recalcP2Col(col);
 }
 
@@ -782,14 +954,19 @@ function removeP2ColOption(col, optId) {
 function updateP2ColOption(col, optId, newVal) {
   if (!_p2ColData[col]) return;
   const opt = _p2ColData[col].opts.find(o => o.id === optId);
-  if (opt) { opt.value = parseFloat(newVal) || 0; recalcP2Col(col); }
+  if (opt) {
+    opt.value = parseFloat(newVal) ?? 0;
+    recalcP2Col(col);
+    if (_p2EditCol === col) _updateP2ModalResult();
+  }
 }
 
 function _renderP2AiResult(data) {
   const extracted = data?.extracted || {};
   const analysis = data?.analysis || {};
   const rates = data?.exchange_rates || {};
-  const scenarios = Array.isArray(analysis.scenarios) ? analysis.scenarios : [];
+  const pubMarket = analysis.public_market || analysis;
+  const scenarios = Array.isArray(pubMarket.scenarios) ? pubMarket.scenarios : [];
   const resultSection = document.getElementById('p2-ai-result-section');
   if (resultSection) resultSection.style.display = '';
 
@@ -807,18 +984,18 @@ function _renderP2AiResult(data) {
 
   // 참조 정보
   _setText('p2r-ref-price-text',
-    extracted.ref_price_text || (extracted.ref_price_sgd != null ? `SGD ${Number(extracted.ref_price_sgd).toFixed(2)}` : '추출값 없음'));
+    extracted.ref_price_text || (extracted.ref_price_sgd != null ? `PLN ${Number(extracted.ref_price_sgd).toFixed(2)}` : '추출값 없음'));
   const krwRate = rates.sgd_krw;
   const usdRate = rates.sgd_usd;
   let rateText = '환율 정보 없음';
   if (krwRate) {
-    rateText = `1 SGD = ${Number(krwRate).toFixed(2)} KRW`;
+    rateText = `1 PLN = ${Number(krwRate).toFixed(2)} KRW`;
     if (usdRate) rateText += ` / ${Number(usdRate).toFixed(4)} USD`;
   }
   _setText('p2r-exchange', rateText);
 
   // 최종 권고가
-  _setText('p2r-final-price', `SGD ${Number(analysis.final_price_sgd || 0).toFixed(2)}`);
+  _setText('p2r-final-price', `PLN ${Number(pubMarket.final_price_sgd || 0).toFixed(2)}`);
 
   // 시나리오
   const scenEl = document.getElementById('p2r-scenarios');
@@ -830,7 +1007,7 @@ function _renderP2AiResult(data) {
           <div class="p2-scenario p2-scenario--${cls}">
             <div class="p2-scenario-top">
               <span class="p2-scenario-name">${_escHtml(String(s.name || `시나리오 ${idx + 1}`))}</span>
-              <span class="p2-scenario-price">SGD ${Number(s.price_sgd || 0).toFixed(2)}</span>
+              <span class="p2-scenario-price">PLN ${Number(s.price_sgd || 0).toFixed(2)}</span>
             </div>
           </div>`;
       }).join('');
@@ -842,84 +1019,93 @@ function _renderP2AiResult(data) {
   // 산정 이유
   _setText('p2r-rationale', analysis.rationale || '산정 이유 없음');
 
-  // 다운로드
-  const dlState = document.getElementById('p2-report-dl-state');
-  if (dlState) {
-    if (data?.pdf) {
-      dlState.innerHTML = `
-        <a class="btn-download"
-           href="/api/report/download?name=${encodeURIComponent(data.pdf)}"
-           target="_blank">📄 수출가격전략 보고서 다운로드</a>`;
-    } else {
-      dlState.innerHTML = `<span style="font-size:13px;color:var(--red);">PDF 생성에 실패했습니다.</span>`;
-    }
+  // P2 보고서 탭 자동 등록
+  if (data?.pdf) {
+    _addReportEntry(
+      { trade_name: extracted.product_name || '수출가격 전략', inn: null, verdict: '—' },
+      data.pdf,
+      'p2'
+    );
   }
 
-  // ── 3열 시나리오 UI 채우기 ──────────────────────────────
+  // ── 3열 시나리오 UI 채우기 (현재 활성 시장 기준) ──────────
+  _applyP2ResultToCards(data, 'public');
+
+}
+
+/* 특정 시장의 AI 결과를 3열 카드 UI에 적용 */
+function _applyP2ResultToCards(data, market) {
+  const extracted  = data?.extracted || {};
+  const analysis   = data?.analysis  || {};
+  const rates      = data?.exchange_rates || {};
+  const marketKey  = market === 'public' ? 'public_market' : 'private_market';
+  const marketData = analysis[marketKey] || analysis;
+  const scenarios  = Array.isArray(marketData.scenarios) ? marketData.scenarios : [];
+
   const sgdUsd = rates.sgd_usd ? Number(rates.sgd_usd) : 0;
   const sgdKrw = rates.sgd_krw ? Number(rates.sgd_krw) : 0;
 
+  // 결과 섹션 표시
+  const resultSection = document.getElementById('p2-ai-result-section');
+  if (resultSection) resultSection.style.display = '';
+
+  // 시장별 저장소 참조
+  const rawData  = _p2ScenarioRawByMarket[market];
+  const colStore = _p2ColDataByMarket[market];
+  rawData.sgd_usd = sgdUsd;
+  rawData.sgd_krw = sgdKrw;
+
+  const isPublic = market === 'public';
   const cols = ['agg', 'avg', 'cons'];
+
   scenarios.forEach((s, i) => {
-    const col     = cols[i];
+    const col = cols[i];
     if (!col) return;
     const priceSgd = Number(s.price_sgd || 0);
-    _p2ScenarioRaw[col]     = priceSgd;
-    _p2ScenarioRaw.sgd_usd  = sgdUsd;
-    _p2ScenarioRaw.sgd_krw  = sgdKrw;
+    rawData[col] = priceSgd;
 
-    const refBase = extracted.ref_price_sgd != null ? Number(extracted.ref_price_sgd) : 0;
-    const refLabel = refBase > 0
-      ? `Retail base: ${(refBase * (i === 0 ? 1.3 : i === 1 ? 1.0 : 0.7)).toFixed(2)} SGD`
-      : `Retail base: — SGD`;
-
-    const priceEl = document.getElementById('p2c-price-' + col);
-    const subEl   = document.getElementById('p2c-sub-' + col);
-    const refEl   = document.getElementById('p2c-ref-' + col);
     const baseInput = document.getElementById('p2ci-base-' + col);
+    if (baseInput) baseInput.value = priceSgd.toFixed(2);
 
-    if (refEl)     refEl.textContent   = refLabel;
-    if (priceEl)   priceEl.textContent = priceSgd.toFixed(2);
-    if (baseInput) baseInput.value     = priceSgd.toFixed(2);
-    if (subEl) {
-      const usd = sgdUsd > 0 ? (priceSgd / sgdUsd).toFixed(2) : '—';
-      const krw = sgdKrw > 0 ? Math.round(priceSgd * sgdKrw).toLocaleString('ko-KR') : '—';
-      subEl.textContent = `${usd} USD · ${krw} KRW`;
-    }
-    // Reset custom options for each column on new AI result
-    _p2ColData[col] = { opts: [] };
-    renderP2ColOptions(col, false);
+    // 시장별 기본 옵션 (처음 실행 시에만 초기화)
+    const feeDefault     = { agg: 3.0,  avg: 5.0,  cons: 10.0 }[col] ?? 5.0;
+    const freightDefault = { agg: 0.85, avg: 1.0,  cons: 1.20 }[col] ?? 1.0;
+    colStore[col] = isPublic
+      ? { opts: [
+          { id: 'fee',         name: '에이전트 수수료',   type: 'pct_deduct', value: feeDefault },
+          { id: 'freight',     name: '운임 배수',         type: 'multiply',   value: freightDefault },
+          { id: 'procurement', name: '조달청 입찰 수수료', type: 'pct_deduct', value: 3.0 },
+          { id: 'gpo_discount',name: 'GPO 물량 할인율',   type: 'pct_deduct', value: 2.0 },
+        ]}
+      : { opts: [
+          { id: 'fee',              name: '에이전트 수수료',    type: 'pct_deduct', value: feeDefault },
+          { id: 'freight',          name: '운임 배수',          type: 'multiply',   value: freightDefault },
+          { id: 'pharmacy_margin',  name: '병원·약국 유통 마진', type: 'pct_deduct', value: 15.0 },
+          { id: 'distributor_markup', name: '유통사 마크업',    type: 'pct_add',    value: 8.0 },
+        ]};
   });
 
-  // 경쟁가 분포
-  if (scenarios.length >= 3) {
-    const prices = scenarios.map(s => Number(s.price_sgd || 0)).sort((a, b) => a - b);
-    _setText('p2-dist-p25', `${prices[0].toFixed(2)} SGD`);
-    _setText('p2-dist-med', `${prices[1].toFixed(2)} SGD`);
-    _setText('p2-dist-p75', `${prices[2].toFixed(2)} SGD`);
+  // 이 시장이 현재 표시 중인 시장이면 _p2ColData / _p2ScenarioRaw 참조 동기화
+  if (market === _p2AiSeg) {
+    _p2ColData = colStore;
+    _p2ScenarioRaw = rawData;
+    // 숨김 입력값을 실제 카드 가격으로 반영
+    cols.forEach(col => recalcP2Col(col));
   }
 
-  // 제품 목록 (추출된 product_name 기준)
-  const prodList = document.getElementById('p2-product-list');
-  if (prodList && extracted.product_name) {
-    prodList.innerHTML = `
-      <table class="p2-prod-table">
-        <thead><tr><th>제품</th><th>참조가 (원문)</th><th>출처</th></tr></thead>
-        <tbody>
-          <tr>
-            <td>${_escHtml(extracted.product_name || '—')}</td>
-            <td>${_escHtml(extracted.ref_price_text || '—')}</td>
-            <td>report</td>
-          </tr>
-        </tbody>
-      </table>`;
+  // 경쟁가 분포
+  if (market === _p2AiSeg && scenarios.length >= 3) {
+    const prices = scenarios.map(s => Number(s.price_sgd || 0)).sort((a, b) => a - b);
+    _setText('p2-dist-p25', `${prices[0].toFixed(2)} PLN`);
+    _setText('p2-dist-med', `${prices[1].toFixed(2)} PLN`);
+    _setText('p2-dist-p75', `${prices[2].toFixed(2)} PLN`);
   }
 }
 
 function _p2FillExchangeRate() {
   const rates = window._exchangeRates;
   if (!rates) return;
-  const sgdUsd = Number(rates.sgd_usd);
+  const sgdUsd = Number(rates.sgd_usd || rates.pln_usd);
   if (!sgdUsd || sgdUsd <= 0) return;
   const usdToSgd = Number((1 / sgdUsd).toFixed(4));
   ['public', 'private'].forEach((seg) => {
@@ -931,7 +1117,7 @@ function _p2FillExchangeRate() {
 function _p2FillBaseFromReport() {
   const report = _getP2SelectedReport();
   if (!report) return;
-  // 1순위: 저장된 숫자형 SGD 값 (pbs_dpmq_sgd_hint)
+  // 1순위: 저장된 숫자형 현지통화 값
   const numHint = report.pbs_sgd_hint;
   const hint = (numHint != null && !Number.isNaN(Number(numHint)) && Number(numHint) > 0)
     ? Number(numHint)
@@ -946,24 +1132,20 @@ function _p2FillBaseFromReport() {
 
 function _syncP2ReportsOptions() {
   if (!_p2Ready) return;
-  const reports = _loadReports();
-  const optionHtml = ['<option value="">보고서를 선택하세요</option>']
-    .concat(reports.map((r) => `<option value="${r.id}">${_escHtml(r.report_title || r.product || '보고서')}</option>`))
+  const allReports = _loadReports();
+  const p1Reports  = allReports.filter((r) => r.report_type === 'p1');
+  const optionHtml = ['<option value="">저장된 분석 보고서를 선택하세요.</option>']
+    .concat(p1Reports.map((r) => {
+      const name = r.product || r.report_title || '보고서';
+      return `<option value="${r.id}">시장조사 보고서 · ${_escHtml(name)} · ${_escHtml(r.timestamp || '')}</option>`;
+    }))
     .join('');
-
-  const manualSelect = document.getElementById('p2-report-select');
-  if (manualSelect) {
-    const curr = _p2SelectedReportId;
-    manualSelect.innerHTML = optionHtml;
-    _p2SelectedReportId = reports.some((r) => String(r.id) === String(curr)) ? curr : '';
-    manualSelect.value = _p2SelectedReportId;
-  }
 
   const aiSelect = document.getElementById('p2-ai-report-select');
   if (aiSelect) {
     const curr = _p2AiSelectedReportId;
     aiSelect.innerHTML = optionHtml;
-    _p2AiSelectedReportId = reports.some((r) => String(r.id) === String(curr)) ? curr : '';
+    _p2AiSelectedReportId = p1Reports.some((r) => String(r.id) === String(curr)) ? curr : '';
     aiSelect.value = _p2AiSelectedReportId;
   }
 
@@ -976,9 +1158,9 @@ function _getP2SelectedReport() {
 
 function _extractSgdHint(text) {
   const src = String(text || '');
-  const mRange = src.match(/SGD\s*([0-9]+(?:\.[0-9]+)?)\s*[~\-–]\s*([0-9]+(?:\.[0-9]+)?)/i);
+  const mRange = src.match(/(?:PLN|SGD)\s*([0-9]+(?:\.[0-9]+)?)\s*[~\-–]\s*([0-9]+(?:\.[0-9]+)?)/i);
   if (mRange) return (Number(mRange[1]) + Number(mRange[2])) / 2;
-  const mSingle = src.match(/SGD\s*([0-9]+(?:\.[0-9]+)?)/i);
+  const mSingle = src.match(/(?:PLN|SGD)\s*([0-9]+(?:\.[0-9]+)?)/i);
   if (mSingle) return Number(mSingle[1]);
   // PBS 미등재 폴백: Haiku가 "$X.XX" 또는 "USD X.XX" 반환 시 근사값으로 사용
   const mUsd = src.match(/(?:\$|USD\s+)([0-9]+(?:\.[0-9]+)?)/i);
@@ -994,17 +1176,17 @@ function _calcP2Manual() {
     const ex = Number(options.find((x) => x.key === 'exchange')?.value || 1);
     const ratio = Number(options.find((x) => x.key === 'pub_ratio')?.value || 30);
     let price = base * ex * (ratio / 100);
-    const parts = [`SGD ${base.toFixed(2)}`, `× ${ex.toFixed(4)}`, `× ${ratio}%`];
+    const parts = [`PLN ${base.toFixed(2)}`, `× ${ex.toFixed(4)}`, `× ${ratio}%`];
     options.forEach((opt) => {
       if (opt.type === 'pct_add_custom') {
         price *= (1 + Number(opt.value) / 100);
         parts.push(`× (1+${Number(opt.value).toFixed(1)}%)`);
       } else if (opt.type === 'abs_add_custom') {
         price += Number(opt.value);
-        parts.push(`+ SGD ${Number(opt.value).toFixed(2)}`);
+        parts.push(`+ PLN ${Number(opt.value).toFixed(2)}`);
       }
     });
-    return { kup: Math.max(price, 0), formulaStr: `${parts.join('  ')}  =  KUP  SGD ${Math.max(price, 0).toFixed(2)}` };
+    return { kup: Math.max(price, 0), formulaStr: `${parts.join('  ')}  =  KUP  PLN ${Math.max(price, 0).toFixed(2)}` };
   }
 
   let price = 0;
@@ -1012,13 +1194,13 @@ function _calcP2Manual() {
   options.forEach((opt) => {
     if (opt.key === 'base_het') {
       price = Number(opt.value);
-      parts.push(`SGD ${price.toFixed(2)}`);
+      parts.push(`PLN ${price.toFixed(2)}`);
     } else if (opt.key === 'exchange' && Number(opt.value) !== 1) {
       price *= Number(opt.value);
       parts.push(`× ${Number(opt.value).toFixed(4)}`);
     } else if (opt.type === 'gst_fixed') {
-      price /= 1.09;
-      parts.push('÷ 1.09');
+      price /= 1.08;
+      parts.push('÷ 1.08');
     } else if (opt.type === 'pct_deduct') {
       price *= (1 - Number(opt.value) / 100);
       parts.push(`× (1−${Number(opt.value).toFixed(1)}%)`);
@@ -1027,10 +1209,10 @@ function _calcP2Manual() {
       parts.push(`× (1+${Number(opt.value).toFixed(1)}%)`);
     } else if (opt.type === 'abs_add_custom') {
       price += Number(opt.value);
-      parts.push(`+ SGD ${Number(opt.value).toFixed(2)}`);
+      parts.push(`+ PLN ${Number(opt.value).toFixed(2)}`);
     }
   });
-  return { kup: Math.max(price, 0), formulaStr: `${(parts.join('  ') || 'SGD 0.00')}  =  KUP  SGD ${Math.max(price, 0).toFixed(2)}` };
+  return { kup: Math.max(price, 0), formulaStr: `${(parts.join('  ') || 'PLN 0.00')}  =  KUP  PLN ${Math.max(price, 0).toFixed(2)}` };
 }
 
 function _renderP2Manual() {
@@ -1063,9 +1245,9 @@ function _renderP2Manual() {
   const aggReason  = _p2ManualScenarioReason('aggressive',   _p2ManualSeg);
   const avgReason  = _p2ManualScenarioReason('average',      _p2ManualSeg);
   const consReason = _p2ManualScenarioReason('conservative', _p2ManualSeg);
-  const aggFormula  = `KUP SGD ${calc.kup.toFixed(2)} × 0.90 = SGD ${agg.toFixed(2)}`;
-  const avgFormula  = `KUP SGD ${avg.toFixed(2)} (기준가 그대로)`;
-  const consFormula = `KUP SGD ${calc.kup.toFixed(2)} × 1.10 = SGD ${cons.toFixed(2)}`;
+  const aggFormula  = `KUP PLN ${calc.kup.toFixed(2)} × 0.90 = PLN ${agg.toFixed(2)}`;
+  const avgFormula  = `KUP PLN ${avg.toFixed(2)} (기준가 그대로)`;
+  const consFormula = `KUP PLN ${calc.kup.toFixed(2)} × 1.10 = PLN ${cons.toFixed(2)}`;
   _p2LastScenarios = { mode: 'manual', seg: _p2ManualSeg, base: calc.kup, agg, avg, cons, formulaStr: calc.formulaStr, aggReason, avgReason, consReason, aggFormula, avgFormula, consFormula, rationaleLines: [] };
 }
 
@@ -1077,7 +1259,7 @@ function _p2OptionCardHtml(opt) {
                  : opt.unit === '%'    ? Number(opt.value).toFixed(0)
                  :                       Number(opt.value).toFixed(2);
   // 단위 표시
-  const unitLabel = opt.unit === '%' ? '%' : opt.unit === 'rate' ? '' : 'SGD';
+  const unitLabel = opt.unit === '%' ? '%' : opt.unit === 'rate' ? '' : 'PLN';
 
   return `
     <div class="p2-step-card">
@@ -1088,7 +1270,7 @@ function _p2OptionCardHtml(opt) {
         </button>
         <div class="p2-step-controls">
           ${isFixed
-            ? `<span class="p2-step-val-display">÷ 1.09 고정</span>`
+            ? `<span class="p2-step-val-display">÷ 1.08 고정</span>`
             : `${unitLabel ? `<span class="p2-step-unit-label" style="font-size:12px;color:var(--muted);margin-right:2px;">${_escHtml(unitLabel)}</span>` : ''}
                <input class="p2-step-input" type="number" data-p2-op="input" data-key="${_escHtml(opt.key)}" value="${inputVal}" step="${opt.step}" min="${opt.min}">`
           }
@@ -1136,7 +1318,7 @@ function _renderP2CustomAddSection() {
       <select class="p2-custom-type-select" id="p2c-type">
         <option value="pct_deduct">% 차감</option>
         <option value="pct_add_custom">% 가산</option>
-        <option value="abs_add_custom">SGD 가산</option>
+        <option value="abs_add_custom">PLN 가산</option>
       </select>
       <input class="p2-custom-input" id="p2c-val" type="number" placeholder="값" step="0.1" min="0" max="999" style="width:80px;flex:0 0 80px">
       <button class="p2-add-custom-btn" id="p2c-add" type="button">+ 추가</button>
@@ -1151,7 +1333,7 @@ function _renderP2CustomAddSection() {
       label,
       value: val,
       type,
-      unit: type === 'abs_add_custom' ? 'SGD' : '%',
+      unit: type === 'abs_add_custom' ? 'PLN' : '%',
       step: type === 'abs_add_custom' ? 0.1 : 1,
       min: 0,
       max: type === 'abs_add_custom' ? 9999 : 100,
@@ -1205,9 +1387,9 @@ async function _generateP2Pdf() {
       formula_str: sc.formulaStr,
       mode_label: '직접 입력',
       scenarios: [
-        { label: '공격', price: sc.agg,  reason: sc.aggReason  || '', formula: sc.aggFormula  || '' },
-        { label: '평균', price: sc.avg,  reason: sc.avgReason  || '', formula: sc.avgFormula  || '' },
-        { label: '보수', price: sc.cons, reason: sc.consReason || '', formula: sc.consFormula || '' },
+        { label: '저가 진입', price: sc.agg,  reason: sc.aggReason  || '', formula: sc.aggFormula  || '' },
+        { label: '기준가',   price: sc.avg,  reason: sc.avgReason  || '', formula: sc.avgFormula  || '' },
+        { label: '프리미엄', price: sc.cons, reason: sc.consReason || '', formula: sc.consFormula || '' },
       ],
       ai_rationale: [],
     };
@@ -1313,6 +1495,7 @@ async function runPipeline() {
   // UI 초기화
   resetProgress();
   _hideP1Note();
+  _showP1Loading();
   document.getElementById('result-card').classList.remove('visible');
   document.getElementById('papers-card').classList.remove('visible');
   document.getElementById('report-card').classList.remove('visible');
@@ -1345,6 +1528,7 @@ async function runPipeline() {
 function _resetBtn() {
   document.getElementById('btn-analyze').disabled = false;
   document.getElementById('btn-icon').textContent  = '▶';
+  _hideP1Loading();
 }
 
 /**
@@ -1369,6 +1553,7 @@ async function pollPipeline(productKey) {
 
     if (d.status === 'done') {
       clearInterval(_pollTimer);
+      _hideP1Loading();
       for (const s of STEP_ORDER) setProgress(s, 'done');
       const r2   = await fetch(`/api/pipeline/${encodeURIComponent(productKey)}/result`);
       const data = await r2.json();
@@ -1378,6 +1563,7 @@ async function pollPipeline(productKey) {
 
     if (d.status === 'error') {
       clearInterval(_pollTimer);
+      _hideP1Loading();
       setProgress(STEP_ORDER.includes(d.step) ? d.step : 'analyze', 'error');
       _resetBtn();
     }
@@ -1427,6 +1613,7 @@ function _resetCustomProgress() {
 function _resetCustomBtn() {
   document.getElementById('btn-custom').disabled = false;
   document.getElementById('custom-icon').textContent = '▶';
+  _hideCustomLoading();
 }
 
 async function runCustomPipeline() {
@@ -1436,6 +1623,7 @@ async function runCustomPipeline() {
   if (!tradeName || !inn) { alert('약품명과 성분명을 입력하세요.'); return; }
 
   _resetCustomProgress();
+  _showCustomLoading();
   document.getElementById('result-card').classList.remove('visible');
   document.getElementById('papers-card').classList.remove('visible');
   document.getElementById('report-card').classList.remove('visible');
@@ -1478,6 +1666,7 @@ async function _pollCustomPipeline() {
 
     if (d.status === 'done') {
       clearInterval(_customPollTimer);
+      _hideCustomLoading();
       for (const s of CUSTOM_STEP_ORDER) _setCustomProgress(s, 'done');
       const r2   = await fetch('/api/pipeline/custom/result');
       const data = await r2.json();
@@ -1486,6 +1675,7 @@ async function _pollCustomPipeline() {
     }
     if (d.status === 'error') {
       clearInterval(_customPollTimer);
+      _hideCustomLoading();
       _setCustomProgress(d.step || 'analyze', 'error');
       _resetCustomBtn();
     }
@@ -1577,7 +1767,7 @@ function renderResult(result, refs, pdfName) {
 
     // 완료 노트 표시 (result-card는 숨김 DOM이므로 visible 처리 안 함)
     _showP1Note(
-      `✅ ${result.trade_name || '제품'} 분석 완료 — 판정: ${vLabel}. 상세 결과는 보고서 탭에서 확인하세요.`,
+      `✅ ${result.trade_name || '제품'} 분석 완료 - 가격 분석을 진행하세요.`,
       false
     );
   }
@@ -1716,7 +1906,7 @@ function _pbsLineFromApi(result) {
   if (!Number.isNaN(audNum)) {
     const sNum = sgd != null && sgd !== '' ? Number(sgd) : NaN;
     let t = `DPMQ AUD ${audNum.toFixed(2)}`;
-    if (!Number.isNaN(sNum)) t += `, 참고 SGD ${sNum.toFixed(2)}`;
+    if (!Number.isNaN(sNum)) t += `, 참고 PLN ${sNum.toFixed(2)}`;
     return t;
   }
   const haiku = String(result.pbs_haiku_estimate || '').trim();
@@ -1750,6 +1940,96 @@ function _escHtml(s) {
 
 
 /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+   §10-b. 메인 프리뷰 탭 · 통계 · 지도 · 뉴스
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
+
+function goPreviewTab(id, el) {
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('on'));
+  document.querySelectorAll('.topbar-tab').forEach(t => t.classList.remove('on'));
+  const page = document.getElementById(id);
+  if (page) page.classList.add('on');
+  if (el)   el.classList.add('on');
+  if (id === 'preview' && !window._previewMapInited) {
+    setTimeout(initPreviewMap, 50);
+    window._previewMapInited = true;
+  }
+}
+
+async function loadPreviewStats() {
+  try {
+    const res = await fetch('/api/preview/stats');
+    const d   = await res.json();
+    _setPStat('psc-gdp',    d.gdp?.value          || 'US$ 23,563',  'psc-gdp-src',    d.gdp?.source || 'IMF');
+    _setPStat('psc-pop',    d.population?.value   || '3,757만 명',   'psc-pop-src',    d.population?.source   || 'GUS');
+    _setPStat('psc-pharma', d.pharma_market?.value || '$10.5B',     'psc-pharma-src', d.pharma_market?.source || 'IQVIA');
+    _setPStat('psc-import', d.import_dep?.value   || '~70%',        'psc-import-src', d.import_dep?.source   || 'KOTRA');
+  } catch (_) {
+    _setPStat('psc-gdp',    'US$ 23,563', 'psc-gdp-src',    'IMF');
+    _setPStat('psc-pop',    '3,757만 명',  'psc-pop-src',    'GUS');
+    _setPStat('psc-pharma', '$10.5B',     'psc-pharma-src', 'IQVIA');
+    _setPStat('psc-import', '~70%',       'psc-import-src', 'KOTRA');
+  }
+}
+
+function _setPStat(valId, val, srcId, src) {
+  const ve = document.getElementById(valId);
+  const se = document.getElementById(srcId);
+  if (ve) ve.textContent = val;
+  if (se) se.textContent = src;
+}
+
+function initPreviewMap() {
+  if (typeof L === 'undefined') { setTimeout(initPreviewMap, 200); return; }
+  const el = document.getElementById('preview-map');
+  if (!el) return;
+  if (el.classList.contains('leaflet-container')) {
+    if (window._previewMapInstance) window._previewMapInstance.invalidateSize();
+    return;
+  }
+  if (el.offsetWidth === 0) { setTimeout(initPreviewMap, 200); return; }
+  const map = L.map('preview-map', { zoomControl: true }).setView([52.0693, 19.4803], 6);
+  window._previewMapInstance = map;
+  window._previewMapInited   = true;
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    maxZoom: 18,
+  }).addTo(map);
+  try {
+    L.marker([52.2297, 21.0122]).addTo(map).bindPopup('<b>Poland</b>').openPopup();
+  } catch (_) {}
+  setTimeout(() => map.invalidateSize(), 150);
+}
+
+async function loadPreviewNews() {
+  const listEl = document.getElementById('preview-news-list');
+  const btn    = document.getElementById('btn-preview-news-refresh');
+  if (!listEl) return;
+  if (btn) btn.disabled = true;
+  listEl.innerHTML = '<div class="pvnews-loading">뉴스 로드 중…</div>';
+  try {
+    const res  = await fetch('/api/news');
+    const data = await res.json();
+    if (!data.ok || !data.items?.length) {
+      listEl.innerHTML = `<div class="pvnews-empty">${data.error || '뉴스를 불러올 수 없습니다.'}</div>`;
+      return;
+    }
+    listEl.innerHTML = data.items.map(item => {
+      const href   = item.link ? `href="${_escHtml(item.link)}" target="_blank" rel="noopener"` : '';
+      const tag    = item.link ? 'a' : 'div';
+      const source = [item.source, item.date].filter(Boolean).join(' · ');
+      return `<${tag} class="pvnews-item" ${href}>
+        <div class="pvnews-title">${_escHtml(item.title)}</div>
+        ${source ? `<div class="pvnews-source">${_escHtml(source)}</div>` : ''}
+      </${tag}>`;
+    }).join('');
+  } catch (_) {
+    listEl.innerHTML = '<div class="pvnews-empty">뉴스 조회 실패 — 잠시 후 다시 시도해 주세요</div>';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
    §11. 시장 신호 · 뉴스 (Perplexity)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
 
@@ -1762,7 +2042,7 @@ async function loadNews() {
   listEl.innerHTML = '<div class="irow" style="color:var(--muted);font-size:12px;text-align:center;padding:20px 0;">뉴스 로드 중…</div>';
 
   try {
-    const res  = await fetch('/api/uy/news');
+    const res  = await fetch('/api/news');
     const data = await res.json();
 
     if (!data.ok || !data.items?.length) {
@@ -1792,287 +2072,370 @@ async function loadNews() {
    §11. 3공정 — 바이어 발굴 (P3)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
 
-let _p3PollTimer = null;
-let _p3Buyers    = [];   // 현재 랭킹된 바이어 전체 (재랭킹용)
-let _p3PdfName   = null;
+let _p3PollTimer        = null;
+let _p3Buyers           = [];
+let _p3DisplayedBuyers  = [];   // 재배열 후 현재 표시 순서
+let _p3PdfName          = null;
+let _p3SelectedReportId = '';
 
-// P1 product_key → 표시 레이블 (P3 연동용)
-const P3_PRODUCT_LABELS = {
-  UY_cilostazol_cr_200:    'Cilostazol CR · 200mg SR (1일 1회)',
-  UY_ciloduo_cilosta_rosuva: 'Ciloduo · Cilostazol + Rosuvastatin',
-  UY_rosumeg_combigel:     'Rosumeg Combigel · Rosuvastatin + Omega-3',
-  UY_atmeg_combigel:       'Atmeg Combigel · Atorvastatin + Omega-3',
-  UY_gastiin_cr_mosapride: 'Gastiin CR · Mosapride Citrate 15mg',
-  UY_omethyl_omega3_2g:    'Omethyl Cutielet · Omega-3 EE 2g',
-};
+function _syncP3ReportOptions() {
+  const sel = document.getElementById('p3-report-select');
+  if (!sel) return;
+  const p1Reports = _loadReports().filter(r => r.report_type === 'p1');
+  sel.innerHTML = ['<option value="">시장조사 보고서를 선택하세요</option>']
+    .concat(p1Reports.map(r => {
+      const name = r.product || r.report_title || '보고서';
+      return `<option value="${r.id}">시장조사 보고서 · ${_escHtml(name)} · ${_escHtml(r.timestamp || '')}</option>`;
+    })).join('');
 
-/** P1 품목 선택 변경 시 P3 연동 레이블 갱신 */
-function _syncP3ProductLabel() {
-  const p1Select = document.getElementById('product-select');
-  const labelEl  = document.getElementById('p3-product-label');
-  if (!labelEl) return;
-  const key = p1Select?.value || '';
-  labelEl.textContent = P3_PRODUCT_LABELS[key] || '1공정 시장조사를 먼저 실행해 주세요.';
-  labelEl.classList.toggle('p3-product-label--ready', !!P3_PRODUCT_LABELS[key]);
+  const readyBanner    = document.getElementById('p3-ready-banner');
+  const noReportBanner = document.getElementById('p3-no-report-banner');
+  if (p1Reports.length) {
+    if (readyBanner)    readyBanner.style.display    = '';
+    if (noReportBanner) noReportBanner.style.display = 'none';
+    if (!_p3SelectedReportId || !p1Reports.find(r => String(r.id) === _p3SelectedReportId)) {
+      _p3SelectedReportId = String(p1Reports[0].id);
+    }
+    sel.value = _p3SelectedReportId;
+  } else {
+    if (readyBanner)    readyBanner.style.display    = 'none';
+    if (noReportBanner) noReportBanner.style.display = '';
+  }
 }
 
-const P3_STEP_MAP = {
-  crawl:  'crawl',
-  enrich: 'enrich',
-  rank:   'rank',
-  report: 'report',
-};
+function onP3ReportChange() {
+  const sel = document.getElementById('p3-report-select');
+  _p3SelectedReportId = sel?.value || '';
+  // 선택된 보고서의 품목을 product-select에 연동
+  const report = _loadReports().find(r => String(r.id) === _p3SelectedReportId);
+  if (!report) return;
+  const productSel = document.getElementById('product-select');
+  if (!productSel) return;
+  const productName = (report.product || '').toLowerCase();
+  const matched = [...productSel.options].find(o =>
+    o.text.toLowerCase().includes(productName) || productName.includes(o.value.split('_')[1] || '')
+  );
+  if (matched) productSel.value = matched.value;
+}
+
+function _p3Log(msg, level = 'info') {
+  const box = document.getElementById('p3-log-box');
+  if (!box) return;
+  if (box.querySelector('.log-line.log-info')?.textContent === '— 로그 대기 중 —') box.innerHTML = '';
+  const line = document.createElement('div');
+  line.className = `log-line log-${level}`;
+  const now = new Date().toLocaleTimeString('ko-KR');
+  line.textContent = `[${now}] ${msg}`;
+  box.appendChild(line);
+  box.scrollTop = box.scrollHeight;
+}
 
 function _setP3Progress(stepId, state) {
-  const el = document.getElementById('p3prog-' + stepId);
+  const el  = document.getElementById('p3prog-' + stepId);
+  const dot = el?.querySelector('.prog-dot');
   if (!el) return;
-  el.classList.remove('running', 'done', 'error');
-  if (state) el.classList.add(state);
+  const labels = { crawl: '1', enrich: '2', rank: '3', report: '4' };
+  const num = labels[stepId] || '?';
+  if (state === 'done')  { el.className = 'prog-step done';  if (dot) dot.textContent = '✓'; }
+  else if (state === 'active') { el.className = 'prog-step active'; if (dot) dot.textContent = num; }
+  else if (state === 'error')  { el.className = 'prog-step error';  if (dot) dot.textContent = '✕'; }
+  else                         { el.className = 'prog-step';        if (dot) dot.textContent = num; }
+}
+
+function _showP3Progress() {
+  const row = document.getElementById('p3-progress-row');
+  if (row) row.classList.add('visible');
 }
 
 function _resetP3Progress() {
+  const row = document.getElementById('p3-progress-row');
+  if (row) row.classList.remove('visible');
   for (const s of ['crawl', 'enrich', 'rank', 'report']) _setP3Progress(s, '');
 }
+
+/* SSE 실시간 로그 수신 */
+(function _startP3SSE() {
+  const es = new EventSource('/api/stream');
+  es.onmessage = (e) => {
+    try {
+      const d = JSON.parse(e.data);
+      if (d.phase === 'buyer') _p3Log(d.message, d.level || 'info');
+    } catch (_) {}
+  };
+  es.onerror = () => {};
+})();
 
 async function runP3Pipeline() {
   const btn     = document.getElementById('btn-p3-run');
   const icon    = document.getElementById('p3-run-icon');
   const errEl   = document.getElementById('p3-error-msg');
-  const product = document.getElementById('product-select')?.value || 'SG_sereterol_activair';
+  const product = document.getElementById('product-select')?.value || 'PL_cilostazol_cr_200';
+  const targetCountry = 'Poland';
+  const targetRegion  = 'Europe';
 
   if (btn) btn.disabled = true;
   if (icon) icon.textContent = '…';
   if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
-  _resetP3Progress();
-  _setP3Progress('crawl', 'running');
+  // 스켈레톤으로 레이아웃 고정 후 섹션 표시
+  _renderP3Skeleton();
+  document.getElementById('p3-result-section').style.display = '';
+  const _p3LoadEl = document.getElementById('p3-loading-state');
+  if (_p3LoadEl) _p3LoadEl.style.display = '';
 
   try {
-    const checked = [...document.querySelectorAll('.p3-cb:checked')].map(cb => cb.value);
     const res = await fetch('/api/buyers/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        product_key: product,
-        active_criteria: checked.length ? checked : null,
+        product_key:    product,
+        target_country: targetCountry,
+        target_region:  targetRegion,
       }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    // 409 = 이미 실행 중 → 폴링만 시작
+    if (res.status !== 409 && !res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    if (data.task_id) sessionStorage.setItem('p3_task_id', data.task_id);
     if (_p3PollTimer) clearInterval(_p3PollTimer);
-    _p3PollTimer = setInterval(_pollP3, 2000);
+    _p3PollTimer = setInterval(_pollP3, 2500);
   } catch (e) {
     if (errEl) { errEl.style.display = ''; errEl.textContent = `오류: ${e.message}`; }
     if (btn) btn.disabled = false;
     if (icon) icon.textContent = '▶';
-    _resetP3Progress();
+    const _p3LoadElErr = document.getElementById('p3-loading-state');
+    if (_p3LoadElErr) _p3LoadElErr.style.display = 'none';
   }
 }
+
+/* 페이지 로드 시 실행 중인 파이프라인 자동 감지 — 내가 시작한 작업만 재개 */
+(async function _p3AutoResume() {
+  try {
+    const res  = await fetch('/api/buyers/status');
+    const data = await res.json();
+    const myTaskId = sessionStorage.getItem('p3_task_id');
+    const isMyTask = myTaskId && myTaskId === data.task_id;
+    if (data.status === 'running' && isMyTask) {
+      const btn  = document.getElementById('btn-p3-run');
+      const icon = document.getElementById('p3-run-icon');
+      if (btn)  btn.disabled = true;
+      if (icon) icon.textContent = '…';
+      const _p3LoadElResume = document.getElementById('p3-loading-state');
+      if (_p3LoadElResume) _p3LoadElResume.style.display = '';
+      if (_p3PollTimer) clearInterval(_p3PollTimer);
+      _p3PollTimer = setInterval(_pollP3, 2500);
+    } else if (data.status === 'done' && isMyTask) {
+      const rr     = await fetch('/api/buyers/result');
+      const result = await rr.json();
+      _p3Buyers  = [];                    // 재방문 시 카드 초기화
+      _p3PdfName = result.pdf || null;
+      document.getElementById('p3-result-section').style.display = '';
+      document.getElementById('p3-cards').innerHTML = '';
+    }
+  } catch (_) {}
+})();
 
 async function _pollP3() {
   try {
     const res  = await fetch('/api/buyers/status');
     const data = await res.json();
 
-    // 진행 단계 반영
     const stepOrder = ['crawl', 'enrich', 'rank', 'report'];
-    const idx = stepOrder.indexOf(data.step);
-    if (idx >= 0) {
-      for (let i = 0; i < idx; i++)    _setP3Progress(stepOrder[i], 'done');
-      _setP3Progress(stepOrder[idx], 'running');
-    }
 
     if (data.status === 'done') {
-      clearInterval(_p3PollTimer);
-      _p3PollTimer = null;
-      for (const s of stepOrder) _setP3Progress(s, 'done');
+      clearInterval(_p3PollTimer); _p3PollTimer = null;
+      const _p3LoadDone = document.getElementById('p3-loading-state');
+      if (_p3LoadDone) _p3LoadDone.style.display = 'none';
+      _p3Log('파이프라인 완료 — 결과 불러오는 중…', 'success');
 
-      const rr = await fetch('/api/buyers/result');
+      const rr     = await fetch('/api/buyers/result');
       const result = await rr.json();
       _p3Buyers  = result.buyers || [];
-      _p3PdfName = result.pdf || null;
+      _p3PdfName = result.pdf   || null;
+      _p3Log(`Top ${_p3Buyers.length}개 바이어 선정`, 'success');
+
       _renderP3Cards(_p3Buyers);
       document.getElementById('p3-result-section').style.display = '';
-      const dlBtn = document.getElementById('p3-dl-btn');
-      if (dlBtn && _p3PdfName) dlBtn.disabled = false;
-
+      if (_p3PdfName) {
+        _addReportEntry({ trade_name: '바이어 발굴', inn: null, verdict: '—' }, _p3PdfName, 'p3');
+      }
       const btn  = document.getElementById('btn-p3-run');
       const icon = document.getElementById('p3-run-icon');
       if (btn)  btn.disabled = false;
       if (icon) icon.textContent = '▶';
 
     } else if (data.status === 'error') {
-      clearInterval(_p3PollTimer);
-      _p3PollTimer = null;
+      clearInterval(_p3PollTimer); _p3PollTimer = null;
       const errEl = document.getElementById('p3-error-msg');
       if (errEl) { errEl.style.display = ''; errEl.textContent = `오류: ${data.step_label || '파이프라인 실패'}`; }
-      if (data.step && P3_STEP_MAP[data.step]) _setP3Progress(P3_STEP_MAP[data.step], 'error');
+      const _p3LoadErr = document.getElementById('p3-loading-state');
+      if (_p3LoadErr) _p3LoadErr.style.display = 'none';
+      _p3Log(`오류: ${data.step_label || '파이프라인 실패'}`, 'error');
       const btn  = document.getElementById('btn-p3-run');
       const icon = document.getElementById('p3-run-icon');
       if (btn)  btn.disabled = false;
       if (icon) icon.textContent = '▶';
     }
-  } catch (_) { /* retry */ }
+  } catch (_) {}
 }
 
-/** 체크박스 변경 → 서버에 재랭킹 요청 */
-async function p3ReRank() {
-  if (!_p3Buyers.length) return;
-  const checked = [...document.querySelectorAll('.p3-cb:checked')].map(cb => cb.value);
-  try {
-    const res = await fetch('/api/buyers/rerank', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ criteria: checked.length ? checked : null }),
-    });
-    const data = await res.json();
-    _p3Buyers = data.buyers || _p3Buyers;
-    _renderP3Cards(_p3Buyers);
-  } catch (_) {
-    // 폴백: 클라이언트사이드 정렬
-    _renderP3Cards(_p3Buyers);
-  }
+
+/** Top 10 스켈레톤 렌더링 (로딩 중 표시) */
+function _renderP3Skeleton() {
+  const wrap = document.getElementById('p3-cards');
+  if (!wrap) return;
+  wrap.innerHTML = Array.from({ length: 10 }, (_, i) => `
+    <div class="p3-list-row" style="pointer-events:none;">
+      <span class="p3-card-rank" style="opacity:.25;">${i + 1}</span>
+      <div class="p3-skel-line" style="height:13px;width:55%;border-radius:4px;"></div>
+    </div>`).join('');
 }
 
-/** Top 10 카드 렌더링 */
+/** Top 10 리스트 렌더링 — 번호 + 회사명만 표시, 클릭 시 상세 모달 */
 function _renderP3Cards(buyers) {
   const wrap = document.getElementById('p3-cards');
   if (!wrap) return;
+
+  _p3DisplayedBuyers = buyers;
 
   if (!buyers.length) {
     wrap.innerHTML = '<div class="p3-empty">발굴된 바이어가 없습니다.</div>';
     return;
   }
 
-  const rankEmoji = ['🥇','🥈','🥉','4️⃣','5️⃣','6️⃣','7️⃣','8️⃣','9️⃣','🔟'];
+  wrap.innerHTML = buyers.map((b, i) => `
+    <div class="p3-list-row" onclick="showBuyerDetail(${i})">
+      <span class="p3-card-rank">${i + 1}</span>
+      <span class="p3-list-name">${_escHtml(b.company_name || '-')}</span>
+    </div>`).join('');
 
-  wrap.innerHTML = buyers.map((b, i) => {
-    const pri       = b.priority === 1 ? 1 : 2;
-    const priLabel  = pri === 1 ? '성분 일치' : 'Singapore';
-    const priClass  = pri === 1 ? 'p3-tag-p1' : 'p3-tag-p2';
-    const matched   = (b.matched_ingredients || []).join(' · ') || '';
-    const score     = b.composite_score ?? 0;
-    const country   = b.country || '-';
-    const email     = b.email   || '-';
-    const phone     = b.phone   || '-';
-    const category  = b.category|| '-';
-
-    // 유효한 태그만 표시
-    const tags = [];
-    if (b.enriched?.has_gmp)         tags.push('GMP인증');
-    if (b.enriched?.mah_capable)     tags.push('MAH가능');
-    if (b.enriched?.public_channel)  tags.push('공공채널');
-    if (b.enriched?.private_channel) tags.push('민간채널');
-    if (b.enriched?.korea_experience && b.enriched.korea_experience !== '-' && b.enriched.korea_experience !== '없음')
-                                     tags.push('한국거래');
-    const tagHtml = tags.map(t => `<span class="p3-tag p3-tag-info">${_escHtml(t)}</span>`).join('');
-
-    return `
-      <div class="p3-card" onclick="showBuyerDetail(${i})" style="cursor:pointer;">
-        <div class="p3-card-top">
-          <span class="p3-card-rank">${rankEmoji[i] || (i+1)+'위'}</span>
-          <span class="p3-tag ${priClass}">${priLabel}</span>
-          <span class="p3-card-score">${score.toFixed(1)}점</span>
-        </div>
-        <div class="p3-card-name">${_escHtml(b.company_name || '-')}</div>
-        <div class="p3-card-country">${_escHtml(country)} · ${_escHtml(category)}</div>
-        ${matched ? `<div class="p3-card-match">🧪 ${_escHtml(matched)}</div>` : ''}
-        <div class="p3-card-contact">
-          ${email !== '-' ? `<div>✉ ${_escHtml(email)}</div>` : ''}
-          ${phone !== '-' ? `<div>☎ ${_escHtml(phone)}</div>` : ''}
-        </div>
-        ${tagHtml ? `<div class="p3-card-tags">${tagHtml}</div>` : ''}
-        <div class="p3-card-hint">클릭하여 상세 보기</div>
-      </div>`;
-  }).join('');
-
-  // 체크박스 이벤트 (최초 1회만 바인딩)
-  document.querySelectorAll('.p3-cb').forEach(cb => {
-    cb.onchange = () => p3ReRank();
-  });
+  const criteriaBox = document.getElementById('p3-criteria-box');
+  const cardsTitle  = document.getElementById('p3-cards-title');
+  const reportBar   = document.getElementById('p3-report-bar');
+  if (criteriaBox) criteriaBox.style.display = '';
+  if (cardsTitle)  cardsTitle.style.display  = '';
+  if (reportBar)   reportBar.style.display   = '';
 }
 
-/** 바이어 상세 모달 열기 */
+/** 바이어 상세 모달 열기 — 재배열 후에도 현재 표시 순서(_p3DisplayedBuyers) 기준 */
 function showBuyerDetail(idx) {
-  const b = _p3Buyers[idx];
+  const b = _p3DisplayedBuyers[idx] || _p3Buyers[idx];
   if (!b) return;
   const e = b.enriched || {};
-  const rankEmoji = ['🥇','🥈','🥉','4️⃣','5️⃣','6️⃣','7️⃣','8️⃣','9️⃣','🔟'];
-  const priLabel = b.priority === 1 ? '성분 일치' : 'Singapore';
+  const priLabel = b.priority === 1 ? '성분 일치' : 'Poland';
   const priClass = b.priority === 1 ? 'p3-tag-p1' : 'p3-tag-p2';
 
   function row(label, val) {
     if (!val || val === '-' || val === null || val === undefined) return '';
     return `<tr><th>${label}</th><td>${_escHtml(String(val))}</td></tr>`;
   }
-  function yn(val) {
-    if (val === true)  return '<span class="bm-yes">✓ 있음</span>';
-    if (val === false) return '<span class="bm-no">✗ 없음</span>';
-    return '-';
+  function ynRow(label, val) {
+    if (val === true)  return `<tr><th>${label}</th><td><span class="bm-yes">✓ 있음</span></td></tr>`;
+    if (val === false) return `<tr><th>${label}</th><td><span class="bm-no">✗ 없음</span></td></tr>`;
+    return '';
   }
 
-  const sources = (e.source_urls || []).map(u =>
-    `<a href="${_escHtml(u)}" target="_blank" rel="noopener" class="bm-link">${_escHtml(u)}</a>`
-  ).join('');
-
-  const matched = (b.matched_ingredients || []).join(' · ');
+  const hasSource = (e.source_urls || []).length > 0 || !!b.perplexity_text;
+  const matched    = (b.matched_ingredients || []).join(' · ');
   const territories = (e.territories || []).join(', ');
+
+  const metaParts = [b.country, b.category].filter(v => v && v !== '-').map(v => _escHtml(v)).join(' · ');
+
+  const contactRows = [
+    row('주소', b.address), row('전화', b.phone), row('팩스', b.fax),
+    row('이메일', b.email), row('웹사이트', b.website), row('부스', b.booth),
+  ].join('');
+
+  const sizeRows = [
+    row('연 매출', e.revenue), row('임직원 수', e.employees), row('설립연도', e.founded),
+    territories ? `<tr><th>사업 지역</th><td>${_escHtml(territories)}</td></tr>` : '',
+  ].join('');
+
+  const capRows = [
+    ynRow('GMP 인증', e.has_gmp),
+    ynRow('수입 이력', e.import_history),
+    ynRow('공공조달 이력', e.procurement_history),
+  ].join('');
+
+  const channelRows = [
+    ynRow('공공 채널', e.public_channel), ynRow('민간 채널', e.private_channel),
+    ynRow('약국 체인', e.has_pharmacy_chain), ynRow('MAH 대행', e.mah_capable),
+    row('한국 거래 경험', e.korea_experience),
+  ].join('');
+
+  const overview   = (e.company_overview_kr    || '').trim();
+  const reason     = (e.recommendation_reason  || '').trim();
 
   document.getElementById('buyer-modal-body').innerHTML = `
     <div class="bm-header">
-      <div class="bm-rank">${rankEmoji[idx] || (idx+1)+'위'}</div>
+      <div class="bm-rank">${idx+1}</div>
       <div class="bm-title">
         <div class="bm-name">${_escHtml(b.company_name || '-')}</div>
-        <div class="bm-meta">${_escHtml(b.country || '-')} · ${_escHtml(b.category || '-')}
+        <div class="bm-meta">${metaParts}
           <span class="p3-tag ${priClass}" style="margin-left:6px;">${priLabel}</span>
-          <span class="bm-score">${(b.composite_score||0).toFixed(1)}점</span>
         </div>
       </div>
     </div>
 
-    ${e.summary && e.summary !== '-' ? `<div class="bm-summary">${_escHtml(e.summary)}</div>` : ''}
+    ${overview && overview !== '-' ? `<div class="bm-section">기업 개요</div><div class="bm-summary">${_escHtml(overview)}</div>` : ''}
+    ${reason  && reason  !== '-' ? `<div class="bm-section">채택 이유</div><div class="bm-summary">${_escHtml(reason)}</div>`  : ''}
 
-    <div class="bm-section">연락처</div>
-    <table class="bm-table">
-      ${row('주소', b.address)}
-      ${row('전화', b.phone)}
-      ${row('팩스', b.fax)}
-      ${row('이메일', b.email)}
-      ${row('웹사이트', b.website)}
-      ${row('부스', b.booth)}
-    </table>
+    ${contactRows ? `<div class="bm-section">연락처</div><table class="bm-table">${contactRows}</table>` : ''}
+    ${sizeRows    ? `<div class="bm-section">기업 규모</div><table class="bm-table">${sizeRows}</table>` : ''}
+    ${capRows     ? `<div class="bm-section">역량 · 실적</div><table class="bm-table">${capRows}</table>` : ''}
+    ${channelRows ? `<div class="bm-section">채널 · 파트너 적합성</div><table class="bm-table">${channelRows}</table>` : ''}
 
-    <div class="bm-section">기업 규모</div>
-    <table class="bm-table">
-      ${row('연 매출', e.revenue)}
-      ${row('임직원 수', e.employees)}
-      ${row('설립연도', e.founded)}
-      ${territories ? `<tr><th>사업 지역</th><td>${_escHtml(territories)}</td></tr>` : ''}
-    </table>
-
-    <div class="bm-section">역량 · 실적</div>
-    <table class="bm-table">
-      <tr><th>GMP 인증</th><td>${yn(e.has_gmp)}</td></tr>
-      <tr><th>수입 이력</th><td>${yn(e.import_history)}</td></tr>
-      <tr><th>공공조달 이력</th><td>${yn(e.procurement_history)}</td></tr>
-    </table>
-
-    <div class="bm-section">채널 · 파트너 적합성</div>
-    <table class="bm-table">
-      <tr><th>공공 채널</th><td>${yn(e.public_channel)}</td></tr>
-      <tr><th>민간 채널</th><td>${yn(e.private_channel)}</td></tr>
-      <tr><th>약국 체인</th><td>${yn(e.has_pharmacy_chain)}</td></tr>
-      <tr><th>MAH 대행</th><td>${yn(e.mah_capable)}</td></tr>
-      ${row('한국 거래 경험', e.korea_experience)}
-    </table>
-
-    ${matched ? `<div class="bm-section">성분 매칭</div><div class="bm-match">🧪 ${_escHtml(matched)}</div>` : ''}
-
-    ${sources ? `<div class="bm-section">출처</div><div class="bm-sources">${sources}</div>` : ''}
+    ${matched   ? `<div class="bm-section">성분 매칭</div><div class="bm-match">🧪 ${_escHtml(matched)}</div>` : ''}
+    ${hasSource ? `<div class="bm-section">출처</div><div class="bm-sources">Perplexity 분석</div>` : ''}
   `;
 
   const overlay = document.getElementById('buyer-modal-overlay');
   overlay.style.display = 'flex';
   document.body.style.overflow = 'hidden';
+}
+
+function p3ReRank() {
+  const cbs = [...document.querySelectorAll('.p3-cb:checked')];
+  let ordered;
+  if (!cbs.length) {
+    ordered = [..._p3Buyers];
+  } else {
+    const scored = _p3Buyers.map(b => {
+      const scores = b.scores || {};
+      const e = b.enriched || {};
+      let total = 0;
+      cbs.forEach(cb => {
+        const key = cb.dataset.key;
+        const w   = parseFloat(cb.dataset.weight) || 0;
+        const v   = key === 'pharmacy_chain'
+          ? (e.has_pharmacy_chain ? 100 : 0)
+          : (scores[key] || 0);
+        total += (v * w) / 100;
+      });
+      return { ...b, _rerank: total };
+    });
+    scored.sort((a, b) => b._rerank - a._rerank);
+    ordered = scored;
+  }
+  _renderP3Cards(ordered);
+
+  // 프론트엔드 재배열 순서를 백엔드에 전달해 PDF 재생성
+  fetch('/api/buyers/rerank', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ordered_buyers: ordered }),
+  })
+    .then(r => r.json())
+    .then(data => {
+      if (data.pdf) {
+        _p3PdfName = data.pdf;
+      }
+    })
+    .catch(() => {});
+}
+
+function p3ClearAll() {
+  document.querySelectorAll('.p3-cb').forEach(cb => cb.checked = false);
+  _renderP3Cards([..._p3Buyers]);
 }
 
 function closeBuyerModal(e) {
@@ -2089,560 +2452,40 @@ function downloadBuyerReport() {
 }
 
 /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-   §12. AHP 파트너 매칭 렌더러
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
-
-async function loadAhpPartners() {
-  const grid   = document.getElementById('ahp-partner-grid');
-  const btn    = document.getElementById('btn-ahp-run');
-  const msg    = document.getElementById('ahp-status-msg');
-  const cntEl  = document.getElementById('ahp-candidate-count');
-  if (!grid) return;
-
-  if (btn) { btn.disabled = true; document.getElementById('ahp-run-icon').textContent = '⏳'; }
-  if (msg) msg.textContent = 'AHP 점수 산출 중…';
-  grid.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:20px;">로드 중…</div>';
-
-  try {
-    const res  = await fetch('/api/ahp/partners');
-    const data = await res.json();
-    if (!data.ok || !data.partners?.length) {
-      grid.innerHTML = '<div style="color:var(--muted);padding:20px;">파트너 데이터를 불러올 수 없습니다.</div>';
-      return;
-    }
-
-    if (cntEl) cntEl.textContent = `${data.count}개사`;
-    if (msg) msg.textContent = `${data.count}개사 점수 산출 완료`;
-
-    grid.innerHTML = data.partners.map(p => {
-      const stratLabel = p.pitch_strategy === 'line_extension'
-        ? '라인 익스텐션 전략' : '직접 파트너십 전략';
-      const stratClass = p.pitch_strategy === 'line_extension'
-        ? 'ahp-strategy-ext' : 'ahp-strategy-direct';
-      const rankClass  = p.rank === 1 ? 'ahp-rank-1' : p.rank === 2 ? 'ahp-rank-2' : p.rank === 3 ? 'ahp-rank-3' : '';
-      const products   = (p.key_products || []).map(pr => `<li>${_escHtml(pr)}</li>`).join('');
-
-      return `
-      <div class="ahp-card ${rankClass}">
-        <div class="ahp-card-header">
-          <span class="ahp-rank-badge">RANK ${p.rank}</span>
-          <span class="ahp-psi">PSI ${p.psi_score.toFixed(3)}</span>
-        </div>
-        <h3 class="ahp-company">${_escHtml(p.company_name)}</h3>
-        <span class="ahp-strategy ${stratClass}">${stratLabel}</span>
-        <div class="ahp-scores">
-          <div class="ahp-score-item"><span>심혈관 시너지</span><strong>${(p.cardio_score * 100).toFixed(0)}%</strong></div>
-          <div class="ahp-score-item"><span>시장 지배력</span><strong>${(p.market_score * 100).toFixed(0)}%</strong></div>
-          <div class="ahp-score-item"><span>글로벌 역량</span><strong>${(p.intl_score * 100).toFixed(0)}%</strong></div>
-        </div>
-        <ul class="ahp-products">${products}</ul>
-        <div class="ahp-pitch">${_escHtml(p.pitch_memo || '')}</div>
-        <div class="ahp-contact">
-          <span>📧 ${_escHtml(p.email || '-')}</span>
-          <span>📞 ${_escHtml(p.phone || '-')}</span>
-        </div>
-        <div class="ahp-hq" style="font-size:11px;color:var(--muted);margin-top:4px;">🏢 ${_escHtml(p.headquarters || '-')}</div>
-      </div>`;
-    }).join('');
-
-  } catch (e) {
-    grid.innerHTML = '<div style="color:var(--red);padding:20px;">AHP 점수 산출 실패 — 잠시 후 다시 시도하세요.</div>';
-  } finally {
-    if (btn) { btn.disabled = false; document.getElementById('ahp-run-icon').textContent = '▶'; }
-  }
-}
-
-/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-   §13. Leaflet 지도 초기화 (우루과이)
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
-
-(function initUyMap() {
-  const el = document.getElementById('uy-map');
-  if (!el || typeof L === 'undefined') return;
-  const map = L.map('uy-map', { zoomControl: true, scrollWheelZoom: false });
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: '© OpenStreetMap',
-    maxZoom: 10,
-  }).addTo(map);
-  map.setView([-32.5228, -55.7658], 6);
-  L.marker([-34.9011, -56.1645])
-    .addTo(map)
-    .bindPopup('<b>몬테비데오</b><br>우루과이 수도 · 주요 약국 집중')
-    .openPopup();
-})();
-
-/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-   §14. 초기화
+   §12. 초기화
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
 
 loadKeyStatus();        // API 키 배지
 loadExchange();         // 환율 즉시 로드
-setInterval(() => { loadExchange(); }, 10000);
-loadMacro();            // 폴란드 거시 지표 로드
-loadNews();             // 폴란드 시장 뉴스 즉시 로드
+_syncP3ReportOptions(); // P3 보고서 드롭다운 초기화
+setInterval(() => { loadExchange(); }, 10000); // yfinance 실시간 반영 강화
+loadMacro();            // 거시 지표 로드
+renderReportTab();      // 보고서 탭 초기 렌더
+initP2Strategy();       // 수출 가격 전략 초기화
 
-/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-   §MKT. 시장조사 분석 탭 (v2 API — run_id 기반)
-   P1 시장조사 → P2 AI 가격산출 → P3 바이어발굴 → 최종 보고서
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
-
-/** 현재 활성 run_id (sessionStorage 동기) */
-let _mktRunId    = sessionStorage.getItem('mkt_run_id') || null;
-/** 공공/민간 탭 */
-let _mktMarket   = 'public';
-/** 폴링 타이머 */
-let _mktPollTimer = null;
-
-/* ── 공공 / 민간 탭 전환 ──────────────────────────────────── */
-function mktSetMarket(market) {
-  _mktMarket = market;
-  document.getElementById('mkt-tab-pub').classList.toggle('on', market === 'public');
-  document.getElementById('mkt-tab-prv').classList.toggle('on', market === 'private');
-  const pubRow = document.getElementById('mkt-price-row-pub');
-  const prvRow = document.getElementById('mkt-price-row-prv');
-  if (pubRow) pubRow.style.display = market === 'public' ? '' : 'none';
-  if (prvRow) prvRow.style.display = market === 'private' ? '' : 'none';
-}
-
-/* ── 공통 유틸 ───────────────────────────────────────────── */
-function _mktNote(id, msg, type) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.textContent = msg;
-  el.className = 'mkt-note' + (type ? ' mkt-note-' + type : '');
-  el.style.display = msg ? '' : 'none';
-}
-
-function _mktProgReset(rowId) {
-  const row = document.getElementById(rowId);
-  if (!row) return;
-  row.querySelectorAll('.mkt-prog-step').forEach(s => {
-    s.classList.remove('active', 'done');
-  });
-  row.style.display = 'none';
-}
-
-/**
- * P1 진행 단계 업데이트
- * steps: db → ai → ref → pdf → done
- */
-function _mktSetP1Prog(step) {
-  const row = document.getElementById('mkt-p1-prog');
-  if (!row) return;
-  row.style.display = '';
-  const ids    = ['mkt-p1s-db', 'mkt-p1s-ai', 'mkt-p1s-ref', 'mkt-p1s-pdf'];
-  const byStep = { analyze: 0, refs: 1, pdf: 2, done: 3, error: -1 };
-  const idx    = byStep[step] !== undefined ? byStep[step] : 0;
-  ids.forEach((id, i) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.classList.toggle('done',   i < idx || step === 'done');
-    el.classList.toggle('active', i === idx && step !== 'done' && step !== 'error');
-  });
-}
-
-/**
- * P2 진행 단계 업데이트
- * steps: analyze → haiku → pdf → done
- */
-function _mktSetP2Prog(step) {
-  const row = document.getElementById('mkt-p2-prog');
-  if (!row) return;
-  row.style.display = '';
-  const ids    = ['mkt-p2s-analyze', 'mkt-p2s-haiku', 'mkt-p2s-pdf'];
-  const byStep = { analyze: 0, haiku: 1, pdf: 2, done: 2, error: -1 };
-  const idx    = byStep[step] !== undefined ? byStep[step] : 0;
-  ids.forEach((id, i) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.classList.toggle('done',   step === 'done' || i < idx);
-    el.classList.toggle('active', i === idx && step !== 'done' && step !== 'error');
-  });
-}
-
-/**
- * P3 진행 단계 업데이트
- * steps: build → done
- */
-function _mktSetP3Prog(step) {
-  const row = document.getElementById('mkt-p3-prog');
-  if (!row) return;
-  row.style.display = '';
-  const ids = ['mkt-p3s-crawl', 'mkt-p3s-enrich', 'mkt-p3s-pdf'];
-  ids.forEach(id => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.classList.toggle('done',   step === 'done');
-    el.classList.toggle('active', step === 'build');
-  });
-}
-
-/* ── 폴링 ────────────────────────────────────────────────── */
-function _mktStartPoll() {
-  if (_mktPollTimer) clearInterval(_mktPollTimer);
-  _mktPollTimer = setInterval(_mktPollStatus, 2000);
-}
-
-function _mktStopPoll() {
-  if (_mktPollTimer) { clearInterval(_mktPollTimer); _mktPollTimer = null; }
-}
-
-async function _mktPollStatus() {
-  if (!_mktRunId) { _mktStopPoll(); return; }
-  let data;
-  try {
-    const res = await fetch('/api/v2/status/' + _mktRunId);
-    if (!res.ok) return;
-    data = await res.json();
-  } catch { return; }
-
-  const stages = data.stages || {};
-  const p1 = stages.p1 || {};
-  const p2 = stages.p2 || {};
-  const p3 = stages.p3 || {};
-  const fn = stages.final || {};
-
-  /* P1 진행 반영 */
-  if (p1.status === 'running' || p1.status === 'done') {
-    _mktSetP1Prog(p1.step || 'analyze');
-  }
-  if (p1.status === 'done') {
-    _mktNote('mkt-p1-note', 'P1 시장조사 완료', 'success');
-    document.getElementById('mkt-p1-icon').textContent = '✓';
-    document.getElementById('btn-mkt-p1').disabled = true;
-    document.getElementById('btn-mkt-p2').disabled = false;
-    document.getElementById('btn-mkt-p3').disabled = false;
-  } else if (p1.status === 'error') {
-    _mktSetP1Prog('error');
-    _mktNote('mkt-p1-note', 'P1 오류: ' + (p1.error || '알 수 없음'), 'error');
-    document.getElementById('mkt-p1-icon').textContent = '▶';
-    document.getElementById('btn-mkt-p1').disabled = false;
-  }
-
-  /* P2 진행 반영 */
-  if (p2.status === 'running') {
-    _mktSetP2Prog(p2.step || 'analyze');
-  }
-  if (p2.status === 'done') {
-    _mktSetP2Prog('done');
-    _mktNote('mkt-p2-note', 'AI 가격 산출 완료', 'success');
-    document.getElementById('mkt-p2-icon').textContent = '✓';
-    document.getElementById('btn-mkt-p2').disabled = true;
-    _mktLoadPriceCards();
-  } else if (p2.status === 'error') {
-    _mktSetP2Prog('error');
-    _mktNote('mkt-p2-note', 'P2 오류: ' + (p2.error || '알 수 없음'), 'error');
-    document.getElementById('mkt-p2-icon').textContent = '▶';
-    document.getElementById('btn-mkt-p2').disabled = false;
-  }
-
-  /* P3 진행 반영 */
-  if (p3.status === 'running') {
-    _mktSetP3Prog(p3.step || 'build');
-  }
-  if (p3.status === 'done') {
-    _mktSetP3Prog('done');
-    document.getElementById('mkt-p3-icon').textContent = '✓';
-    document.getElementById('btn-mkt-p3').disabled = true;
-    _mktRenderTop10Done();
-  } else if (p3.status === 'error') {
-    _mktSetP3Prog('error');
-    _mktNote('mkt-p3-note', 'P3 오류: ' + (p3.error || '알 수 없음'), 'error');
-    document.getElementById('mkt-p3-icon').textContent = '▶';
-    document.getElementById('btn-mkt-p3').disabled = false;
-  }
-
-  /* 최종 보고서 버튼 활성화 */
-  const p1Done = p1.status === 'done';
-  const p2Done = p2.status === 'done';
-  const p3Done = p3.status === 'done';
-  document.getElementById('btn-mkt-final').disabled = !(p1Done && p2Done && p3Done);
-
-  /* 최종 진행 중 */
-  if (fn.status === 'running') {
-    const finalBtn = document.getElementById('btn-mkt-final');
-    if (finalBtn) finalBtn.textContent = '⏳ 보고서 생성 중…';
-  }
-
-  /* 모두 끝나면 폴링 중단 */
-  if (p1Done && p2Done && p3Done && fn.status !== 'running') {
-    _mktStopPoll();
-  }
-}
-
-/* ── P1 시장 조사 ─────────────────────────────────────────── */
-function mktRunP1() {
-  const select = document.getElementById('mkt-product-select');
-  const productKey = select ? select.value : '';
-  if (!productKey) { alert('제품을 선택하세요.'); return; }
-
-  /* 새 run_id 생성 (서버에 맡김) */
-  _mktRunId = null;
-  sessionStorage.removeItem('mkt_run_id');
-
-  const btn  = document.getElementById('btn-mkt-p1');
-  const icon = document.getElementById('mkt-p1-icon');
-  btn.disabled  = true;
-  icon.textContent = '⏳';
-  document.getElementById('btn-mkt-p2').disabled = true;
-  document.getElementById('btn-mkt-p3').disabled = true;
-  document.getElementById('btn-mkt-final').disabled = true;
-  _mktProgReset('mkt-p1-prog');
-  _mktNote('mkt-p1-note', '', '');
-  const priceCardsEl = document.getElementById('mkt-price-cards');
-  if (priceCardsEl) priceCardsEl.style.display = 'none';
-  const p3Result = document.getElementById('mkt-p3-result');
-  if (p3Result) p3Result.style.display = 'none';
-
-  fetch('/api/v2/p1/start', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ product_key: productKey, run_id: '' }),
-  })
-    .then(r => r.json())
-    .then(d => {
-      if (!d.ok) throw new Error(d.detail || 'P1 시작 실패');
-      _mktRunId = d.run_id;
-      sessionStorage.setItem('mkt_run_id', _mktRunId);
-      _mktNote('mkt-p1-note', '시장조사 진행 중…', 'info');
-      _mktSetP1Prog('analyze');
-      _mktStartPoll();
-    })
-    .catch(err => {
-      _mktNote('mkt-p1-note', '오류: ' + err.message, 'error');
-      btn.disabled  = false;
-      icon.textContent = '▶';
-    });
-}
-
-/* ── P2 AI 가격 산출 ─────────────────────────────────────── */
-function mktRunP2() {
-  if (!_mktRunId) { alert('먼저 시장 조사를 실행하세요.'); return; }
-  const select = document.getElementById('mkt-product-select');
-  const productKey = select ? select.value : '';
-
-  const btn  = document.getElementById('btn-mkt-p2');
-  const icon = document.getElementById('mkt-p2-icon');
-  btn.disabled  = true;
-  icon.textContent = '⏳';
-  _mktProgReset('mkt-p2-prog');
-  _mktNote('mkt-p2-note', '', '');
-  const priceCardsEl = document.getElementById('mkt-price-cards');
-  if (priceCardsEl) priceCardsEl.style.display = 'none';
-
-  fetch('/api/v2/p2/analyze', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      run_id:       _mktRunId,
-      product_key:  productKey,
-      currency:     'PLN',
-      country_name: '폴란드',
-    }),
-  })
-    .then(r => r.json())
-    .then(d => {
-      if (!d.ok) throw new Error(d.detail || 'P2 시작 실패');
-      _mktNote('mkt-p2-note', 'AI 가격 분석 중…', 'info');
-      _mktSetP2Prog('analyze');
-      _mktStartPoll();
-    })
-    .catch(err => {
-      _mktNote('mkt-p2-note', '오류: ' + err.message, 'error');
-      btn.disabled  = false;
-      icon.textContent = '▶';
-    });
-}
-
-/* ── P2 가격 카드 렌더링 ──────────────────────────────────── */
-async function _mktLoadPriceCards() {
-  if (!_mktRunId) return;
-  try {
-    const res = await fetch('/api/v2/p2/cards/' + _mktRunId);
-    if (!res.ok) return;
-    const cards = await res.json();
-    _mktRenderPriceCards(cards);
-  } catch { /* ignore */ }
-}
-
-function _mktRenderPriceCards(cards) {
-  const wrap = document.getElementById('mkt-price-cards');
-  if (!wrap) return;
-
-  const scenarios = { public: cards.public || {}, private: cards.private || {} };
-  const currency  = cards.currency || 'PLN';
-  const tiers = ['low', 'base', 'premium'];
-
-  ['pub', 'prv'].forEach(prefix => {
-    const mkt = prefix === 'pub' ? 'public' : 'private';
-    tiers.forEach(tier => {
-      const sc   = (scenarios[mkt] || {})[tier] || {};
-      const priceEl = document.getElementById('mkt-pc-' + prefix + '-' + (tier === 'premium' ? 'prem' : tier) + '-price');
-      const subEl   = document.getElementById('mkt-pc-' + prefix + '-' + (tier === 'premium' ? 'prem' : tier) + '-sub');
-      if (priceEl) priceEl.textContent = sc.price_local ? sc.price_local.toLocaleString() + ' ' + currency : '—';
-      if (subEl)   subEl.textContent   = sc.price_usd   ? 'USD ' + sc.price_usd.toFixed(2) : 'USD —';
-    });
-  });
-
-  wrap.style.display = '';
-  mktSetMarket(_mktMarket);  // 현재 탭 기준으로 행 표시
-}
-
-/* ── P3 바이어 발굴 ───────────────────────────────────────── */
-function mktRunP3() {
-  if (!_mktRunId) { alert('먼저 시장 조사를 실행하세요.'); return; }
-  const select = document.getElementById('mkt-product-select');
-  const productKey = select ? select.value : '';
-
-  /* 선택된 기업 평가 기준 수집 */
-  const criteria = [];
-  if (document.getElementById('mkt-crit-size') && document.getElementById('mkt-crit-size').checked) criteria.push('매출규모');
-  if (document.getElementById('mkt-crit-pipe') && document.getElementById('mkt-crit-pipe').checked) criteria.push('파이프라인');
-  if (document.getElementById('mkt-crit-mfg')  && document.getElementById('mkt-crit-mfg').checked)  criteria.push('제조소보유');
-  if (document.getElementById('mkt-crit-imp')  && document.getElementById('mkt-crit-imp').checked)  criteria.push('수입경험');
-  if (document.getElementById('mkt-crit-chain')&& document.getElementById('mkt-crit-chain').checked) criteria.push('약국체인');
-
-  const btn  = document.getElementById('btn-mkt-p3');
-  const icon = document.getElementById('mkt-p3-icon');
-  btn.disabled  = true;
-  icon.textContent = '⏳';
-  _mktProgReset('mkt-p3-prog');
-  _mktNote('mkt-p3-note', '', '');
-  const p3Result = document.getElementById('mkt-p3-result');
-  if (p3Result) p3Result.style.display = 'none';
-
-  fetch('/api/v2/p3/start', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      run_id:      _mktRunId,
-      product_key: productKey,
-      companies:   criteria,
-    }),
-  })
-    .then(r => r.json())
-    .then(d => {
-      if (!d.ok) throw new Error(d.detail || 'P3 시작 실패');
-      _mktNote('mkt-p3-note', '바이어 발굴 진행 중…', 'info');
-      _mktSetP3Prog('build');
-      _mktStartPoll();
-    })
-    .catch(err => {
-      _mktNote('mkt-p3-note', '오류: ' + err.message, 'error');
-      btn.disabled  = false;
-      icon.textContent = '▶';
-    });
-}
-
-function _mktRenderTop10Done() {
-  const p3Result = document.getElementById('mkt-p3-result');
-  const listEl   = document.getElementById('mkt-top10-list');
-  if (!p3Result || !listEl) return;
-
-  listEl.innerHTML =
-    '<div class="mkt-top10-item mkt-top10-done">' +
-    '<span class="mkt-top10-rank">✓</span>' +
-    '<span class="mkt-top10-name">TOP 10 바이어 리스트 PDF 생성 완료</span>' +
-    '<span class="mkt-top10-sub">최종 보고서에 포함됩니다</span>' +
-    '</div>';
-  p3Result.style.display = '';
-}
-
-/* ── 최종 보고서 다운로드 ─────────────────────────────────── */
-async function mktDownloadFinal() {
-  if (!_mktRunId) { alert('먼저 P1·P2·P3를 모두 완료하세요.'); return; }
-  const select = document.getElementById('mkt-product-select');
-  const productKey = select ? select.value : '';
-  const btn = document.getElementById('btn-mkt-final');
-  btn.disabled = true;
-  btn.textContent = '⏳ 보고서 생성 중…';
-
-  try {
-    /* 최종 병합 시작 */
-    const startRes = await fetch('/api/v2/final/start', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        run_id:       _mktRunId,
-        product_key:  productKey,
-        country_name: '폴란드',
-      }),
-    });
-    const startData = await startRes.json();
-    if (!startData.ok) throw new Error(startData.detail || '최종 보고서 시작 실패');
-
-    /* 최종 완료까지 폴링 */
-    _mktStartPoll();
-    await _mktWaitFinalDone();
-
-    /* 다운로드 */
-    window.location.href = '/api/v2/download/' + _mktRunId + '/final';
-    btn.textContent = '📄 최종 보고서 다운로드';
-    btn.disabled = false;
-
-  } catch (err) {
-    alert('오류: ' + err.message);
-    btn.textContent = '📄 최종 보고서 다운로드';
-    btn.disabled = false;
-  }
-}
-
-function _mktWaitFinalDone() {
-  return new Promise((resolve, reject) => {
-    let tries = 0;
-    const t = setInterval(async () => {
-      tries++;
-      if (tries > 60) { clearInterval(t); reject(new Error('최종 보고서 생성 시간 초과')); return; }
-      try {
-        const res  = await fetch('/api/v2/status/' + _mktRunId);
-        const data = await res.json();
-        const fn   = (data.stages || {}).final || {};
-        if (fn.status === 'done')  { clearInterval(t); resolve(); }
-        if (fn.status === 'error') { clearInterval(t); reject(new Error(fn.error || '최종 보고서 오류')); }
-      } catch { /* retry */ }
-    }, 2000);
-  });
-}
-
-/* ── 탭 진입 시 이전 run_id 복원 ────────────────────────── */
-(function _mktInit() {
-  const saved = sessionStorage.getItem('mkt_run_id');
-  if (!saved) return;
-  _mktRunId = saved;
-  /* 이전 상태 복원을 위해 한 번 상태 조회 */
-  fetch('/api/v2/status/' + saved)
-    .then(r => r.json())
-    .then(data => {
-      const stages = data.stages || {};
-      const p1 = stages.p1 || {};
-      const p2 = stages.p2 || {};
-      const p3 = stages.p3 || {};
-
-      if (p1.status === 'running' || p2.status === 'running' || p3.status === 'running') {
-        _mktStartPoll();
+// P1 품목 선택 → P3 레이블 + 타깃 국가 자동 연동
+const _PRODUCT_COUNTRY_MAP = {
+  PL_cilostazol_cr_200:      'Poland',
+  PL_ciloduo_cilosta_rosuva: 'Poland',
+  PL_rosumeg_combigel:       'Poland',
+  PL_atmeg_combigel:         'Poland',
+  PL_gastiin_cr_mosapride:   'Poland',
+  PL_omethyl_omega3_2g:      'Poland',
+};
+(function () {
+  const p1Select = document.getElementById('product-select');
+  if (p1Select) {
+    p1Select.addEventListener('change', function() {
+      const countryEl = document.getElementById('inp-target-country');
+      if (countryEl) {
+        const mapped = _PRODUCT_COUNTRY_MAP[p1Select.value];
+        if (mapped) countryEl.value = mapped;
       }
-      if (p1.status === 'done') {
-        _mktSetP1Prog('done');
-        document.getElementById('btn-mkt-p1').disabled = true;
-        document.getElementById('mkt-p1-icon').textContent = '✓';
-        document.getElementById('btn-mkt-p2').disabled = false;
-        document.getElementById('btn-mkt-p3').disabled = false;
-        _mktNote('mkt-p1-note', 'P1 시장조사 완료 (이전 세션)', 'success');
-      }
-      if (p2.status === 'done') {
-        _mktSetP2Prog('done');
-        document.getElementById('btn-mkt-p2').disabled = true;
-        document.getElementById('mkt-p2-icon').textContent = '✓';
-        _mktLoadPriceCards();
-      }
-      if (p3.status === 'done') {
-        _mktSetP3Prog('done');
-        document.getElementById('btn-mkt-p3').disabled = true;
-        document.getElementById('mkt-p3-icon').textContent = '✓';
-        _mktRenderTop10Done();
-      }
-      const allDone = p1.status === 'done' && p2.status === 'done' && p3.status === 'done';
-      document.getElementById('btn-mkt-final').disabled = !allDone;
-    })
-    .catch(() => { /* 서버 재시작됐으면 그냥 무시 */ });
+    });
+  }
 })();
+loadNews();             // 시장 뉴스 즉시 로드
+loadPreviewStats();     // 프리뷰 통계 로드
+loadPreviewNews();      // 프리뷰 뉴스 로드
+// Leaflet 지도 초기화 — 페이지 준비 완료 후 실행
+setTimeout(initPreviewMap, 300);

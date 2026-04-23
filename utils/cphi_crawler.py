@@ -68,6 +68,30 @@ PRODUCT_SEARCH_MAP: dict[str, dict[str, list[str]]] = {
         "ingredients": ["Mosapride", "prokinetic", "gastroprokinetic"],
         "therapeutic": ["gastroenterology", "GERD", "gastroparesis"],
     },
+    "PL_cilostazol_cr_200": {
+        "ingredients": ["Cilostazol", "sustained release", "antiplatelet"],
+        "therapeutic": ["cardiovascular", "peripheral arterial"],
+    },
+    "PL_ciloduo_cilosta_rosuva": {
+        "ingredients": ["Cilostazol", "Rosuvastatin", "antiplatelet"],
+        "therapeutic": ["cardiovascular", "peripheral arterial", "statin"],
+    },
+    "PL_rosumeg_combigel": {
+        "ingredients": ["Rosuvastatin", "Omega-3", "statin"],
+        "therapeutic": ["cardiovascular", "dyslipidemia"],
+    },
+    "PL_atmeg_combigel": {
+        "ingredients": ["Atorvastatin", "Omega-3", "statin"],
+        "therapeutic": ["cardiovascular", "dyslipidemia"],
+    },
+    "PL_gastiin_cr_mosapride": {
+        "ingredients": ["Mosapride", "prokinetic", "gastroprokinetic"],
+        "therapeutic": ["gastroenterology", "GERD", "gastroparesis"],
+    },
+    "PL_omethyl_omega3_2g": {
+        "ingredients": ["Omega-3", "EPA", "DHA", "fish oil"],
+        "therapeutic": ["cardiovascular", "lipid", "triglyceride"],
+    },
 }
 
 # 보충 수집 시 국가 필터를 적용하지 않음.
@@ -287,7 +311,7 @@ def _parse_detail(html: str, exid: str) -> dict[str, Any]:
 # ── 메인 크롤링 함수 ──────────────────────────────────────────────────────────
 
 async def crawl(
-    product_key: str = "SG_sereterol_activair",
+    product_key: str = "PL_cilostazol_cr_200",
     candidate_pool: int = 20,
     min_ingredient: int = 4,
     emit: Callable[[str], Awaitable[None]] | None = None,
